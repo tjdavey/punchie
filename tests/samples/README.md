@@ -55,6 +55,6 @@ These were reduced to at most 2,400 pixels wide.
 | `ibm029/payroll_sample_00` | 00190-a |
 | `ibm029/payroll_sample_01` | 00190-b |
 | `ibm029/purchase_order_sample_00` | 00142-a |
-| `ibm029/requisition_sample_00` | 00278 |
+| `ibm029/test_pattern_sample_00` | 00278 |
 | `ibm029/user_id_sample_00` | 00009 |
 | `ibm029/visitor_sample_00` | 00305 |
