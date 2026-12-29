@@ -38,6 +38,7 @@ colour as the card may not be detected.
 - Show the whole card, with some background on every side.
 - Use a background that contrasts with the card. Dark and plain is best.
 - One card per image.
+- In a cut-out image, transparent areas count as a black background.
 
 Punchie works out which way up the card is from its corner cut, which it expects
 at the top left of the printed side. For a card with no cut, or a cut elsewhere,
@@ -45,10 +46,10 @@ pass `orientation` (or `--orientation`): `normal`, `rotated`, `flipped` or
 `flipped-rotated`.
 
 Confidence is a ranking score, not a probability. So far it has been tuned on
-generated images and two real cards.
+generated images and 17 real cards.
 
 Printed text and logos are ignored if they are paler or patchier than a hole.
-Solid print as dark as the holes is usually marked uncertain, but a few such
+Solid, even print as dark as the holes is usually marked uncertain, but a few such
 marks can still be read as punches.
 
 ## Development

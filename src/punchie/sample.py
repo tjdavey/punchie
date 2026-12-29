@@ -13,6 +13,8 @@ _BLOCK = 10  # columns that share one shift
 
 
 _DOUBTFUL = 0.25  # highest confidence for a mark that is only partly like a hole
+_SPECKLED = 0.025  # typical difference between neighbouring pixels in patchy ink
+_COLOUR_TOLERANCE = 25.0  # colour difference put down to paper grain and lighting
 _WINDOW_EDGE = 3  # pixels around film that are also ignored
 
 
@@ -40,13 +42,16 @@ def sample(card: RectifiedCard, card_format: CardFormat) -> tuple[np.ndarray, np
 
     Positions covered by film are never punches and do not affect confidence.
     """
-    raw = holeness(cv2.blur(card.image, (3, 3)), card.surface, card.ratio).astype(np.float32)
+    smooth = cv2.blur(card.image, (3, 3))
+    raw = holeness(smooth, card.surface, card.ratio).astype(np.float32)
     if card.window:
         left, top, right, bottom = card.window
         raw[max(0, top - _WINDOW_EDGE):bottom + _WINDOW_EDGE,
             max(0, left - _WINDOW_EDGE):right + _WINDOW_EDGE] = 0
     # A pixel far past the background colour is ink or deep shadow, not a hole.
-    level = np.where(raw > 1.25, np.maximum(2.5 - raw, 0.5), np.maximum(raw, -0.5))
+    lenient = np.where(raw > 1.25, np.maximum(2.5 - raw, 0.5), np.maximum(raw, -0.5))
+    # Black ink is partly like a coloured background, so mark down other colours.
+    level = np.where(lenient > 0, np.maximum(lenient - _mismatch(card, smooth, raw), 0), lenient)
 
     xs = np.rint(card_format.column_centres() * PIXELS_PER_INCH - 0.5).astype(int)
     ys = np.rint(card_format.row_centres() * PIXELS_PER_INCH - 0.5).astype(int)
@@ -55,8 +60,12 @@ def sample(card: RectifiedCard, card_format: CardFormat) -> tuple[np.ndarray, np
     hole = _blurred_hole(card.blur, card_format)
     typical = float(hole.mean())
     needed = 0.8 - 0.04 * min(max(card.blur), 4.0)
-    matched = np.clip((_patches(level, grid, hole.shape) / hole - needed) / 0.2 + 0.5, 0, 1)
-    matched = matched.mean(axis=(2, 3))
+
+    def match(values):
+        patches = _patches(values, grid, hole.shape) / hole
+        return np.clip((patches - needed) / 0.2 + 0.5, 0, 1).mean(axis=(2, 3))
+
+    matched = match(level)
     _, around = _measure(level, grid, card_format)
     sides = (around > 0.6 * typical).sum(axis=0)
     # A dark stroke through this position shows on two sides or more. On one side
@@ -64,12 +73,16 @@ def sample(card: RectifiedCard, card_format: CardFormat) -> tuple[np.ndarray, np
     _, dark_sides = _measure(np.clip((level / typical - 0.5) / 0.3, 0, 1), grid, card_format)
     spill = (dark_sides > 0.25).sum(axis=0) >= 2
 
-    punches = (matched > 0.5) & (sides < 3)
+    solid = (matched > 0.5) & (sides < 3)
+    punches = solid & ~(spill & _speckled(card, grid, hole.shape, solid & ~spill))
     confidence = np.abs(matched - 0.5) * 2
     # Solid print, or print touching a hole.
     doubtful = (matched > 0.5) & spill
     # A solid, hole-shaped mark darker than the background may be a shaded hole.
     dark, dark_around = _measure((np.abs(raw) > 1.25).astype(np.float32), grid, card_format)
+    # So may one that is a darker shade of the background's own colour.
+    shaded, _ = _measure(_shaded(card, smooth), grid, card_format)
+    doubtful |= (matched <= 0.5) & (match(lenient) > 0.5) & (shaded > 0.8)
     doubtful |= ~punches & (dark > 0.8) & ((dark_around > 0.5).sum(axis=0) == 0)
     confidence[doubtful] = np.minimum(confidence[doubtful], _DOUBTFUL)
 
@@ -77,6 +90,39 @@ def sample(card: RectifiedCard, card_format: CardFormat) -> tuple[np.ndarray, np
     visibility = np.clip(contrast[grid] / _FULL_CONTRAST, 0, 1)
     sharpness = np.clip((typical - 0.45) / 0.3, 0, 1)
     return punches, (confidence * visibility * sharpness).min(axis=0).astype(np.float64)
+
+
+def _mismatch(card: RectifiedCard, image: np.ndarray, level: np.ndarray) -> np.ndarray:
+    """Measure colour that no mixture of card and background explains.
+
+    The scale is that of holeness: 1 is the difference between card and background.
+    """
+    difference = card.surface * (card.ratio - 1)
+    residue = np.linalg.norm(image - card.surface - level[..., None] * difference, axis=-1)
+    contrast = np.maximum(np.linalg.norm(difference, axis=-1), 1.0)
+    return np.maximum(residue - _COLOUR_TOLERANCE, 0) / contrast
+
+
+def _shaded(card: RectifiedCard, image: np.ndarray) -> np.ndarray:
+    """Return 1 where a pixel could be background in shade, and 0 elsewhere."""
+    background = card.surface * card.ratio
+    shade = (image * background).sum(axis=-1) / np.maximum((background**2).sum(axis=-1), 1.0)
+    residue = np.linalg.norm(image - shade[..., None] * background, axis=-1)
+    return ((shade > 0.35) & (residue < _COLOUR_TOLERANCE)).astype(np.float32)
+
+
+def _speckled(card: RectifiedCard, grid: tuple[np.ndarray, np.ndarray],
+              shape: tuple[int, int], clear_holes: np.ndarray) -> np.ndarray:
+    """Return which positions have the uneven texture of ink rather than a hole.
+
+    Medians ignore the edge of a hole that is slightly off centre. Clear holes
+    elsewhere on the card show how much of the texture is only image noise.
+    """
+    level = holeness(card.image, card.surface, card.ratio).astype(np.float32)
+    texture = np.median(_patches(np.abs(level - cv2.blur(level, (3, 3))), grid, shape),
+                        axis=(2, 3))
+    noise = float(np.median(texture[clear_holes])) if clear_holes.any() else 0.0
+    return texture > max(_SPECKLED, 2 * noise)
 
 
 def _blurred_hole(blur: tuple[float, float], card_format: CardFormat) -> np.ndarray:
