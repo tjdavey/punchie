@@ -12,7 +12,7 @@ from .errors import ImageLoadError
 from .formats import get_format
 from .locate import locate
 from .rectify import ORIENTATIONS, rectify
-from .sample import UNCERTAIN_BELOW, sample
+from .sample import UNCERTAIN_BELOW, covered_columns, sample
 
 
 @dataclass(frozen=True, eq=False)
@@ -22,6 +22,7 @@ class Card:
     punches: np.ndarray  # (rows, columns) bool, read-only
     confidence: np.ndarray  # (columns,) float, read-only
     encoding: str
+    aperture_columns: tuple[int, ...] = ()  # covered by an aperture card's microfilm
 
     @property
     def text(self) -> str:
@@ -29,7 +30,9 @@ class Card:
 
     @property
     def uncertain_columns(self) -> tuple[int, ...]:
-        return tuple(int(i) for i in np.flatnonzero(self.confidence < UNCERTAIN_BELOW))
+        """Columns that may be wrong, leaving out those covered by microfilm."""
+        return tuple(int(i) for i in np.flatnonzero(self.confidence < UNCERTAIN_BELOW)
+                     if i not in self.aperture_columns)
 
     def decode(self, encoding: str | None = None) -> str:
         return decode(self.punches, encoding or self.encoding)
@@ -48,7 +51,7 @@ def read(source: str | os.PathLike | np.ndarray, *, card_format: str = "ibm80",
     punches, confidence = sample(rectified, layout)
     punches.setflags(write=False)
     confidence.setflags(write=False)
-    return Card(punches, confidence, encoding)
+    return Card(punches, confidence, encoding, covered_columns(rectified, layout))
 
 
 def _load(source: str | os.PathLike | np.ndarray) -> np.ndarray:

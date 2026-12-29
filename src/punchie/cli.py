@@ -39,6 +39,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(_json(path, card))
             continue
         print(_printable(card.text) if args.output == "text" else _grid(card))
+        if card.aperture_columns:
+            first, last = card.aperture_columns[0] + 1, card.aperture_columns[-1] + 1
+            print(f"punchie: {path}: aperture card: film covers card columns {first} to {last}",
+                  file=sys.stderr)
         if card.uncertain_columns:
             columns = ", ".join(str(index + 1) for index in card.uncertain_columns)
             print(f"punchie: {path}: uncertain card columns: {columns}", file=sys.stderr)
@@ -65,4 +69,5 @@ def _json(path: str, card: Card) -> str:
         "punches": ["".join("1" if hole else "0" for hole in row) for row in card.punches],
         "confidence": [round(float(value), 3) for value in card.confidence],
         "uncertain_columns": list(card.uncertain_columns),
+        "aperture_columns": list(card.aperture_columns),
     })

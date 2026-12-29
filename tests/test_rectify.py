@@ -33,6 +33,14 @@ def test_background_is_measured_relative_to_the_card():
     assert card.ratio == pytest.approx(np.array(DARK) / np.array(CREAM), abs=0.03)
 
 
+@pytest.mark.parametrize("blur", [1, 2, 4])
+def test_blur_is_measured_at_the_card_edges(blur):
+    photo = place(*CARD, blur=blur)
+    across, down = rectify(photo, locate(photo, IBM80), IBM80).blur
+    assert across == pytest.approx(blur, rel=0.25)
+    assert down == pytest.approx(blur, rel=0.25)
+
+
 def test_card_without_a_cut_needs_an_explicit_orientation():
     photo = place(*draw(punch("SQUARE"), cut=False))
     corners = locate(photo, IBM80)

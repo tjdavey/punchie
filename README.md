@@ -10,6 +10,7 @@ card.text                       # 80 characters, IBM 029 by default
 card.punches                    # (12, 80) bool array, row 12 first
 card.confidence                 # 80 values from 0 to 1
 card.uncertain_columns          # column indexes to check by eye, from 0
+card.aperture_columns           # columns covered by microfilm, or ()
 card.decode(encoding="ibm026")  # decode again without the image
 ```
 
@@ -25,6 +26,13 @@ Text and grids go to standard output. Warnings go to standard error and number
 the columns from 1, as printed on the card. JSON numbers them from 0, like the
 API. The exit status is 1 if any image could not be read.
 
+## Aperture cards
+
+Punchie detects the microfilm window of an aperture card. The columns it covers
+are listed in `aperture_columns`, not `uncertain_columns`, and decode as blanks
+unless there are punches above or below the window. Film that is nearly the same
+colour as the card may not be detected.
+
 ## Taking a good image
 
 - Show the whole card, with some background on every side.
@@ -36,8 +44,12 @@ at the top left of the printed side. For a card with no cut, or a cut elsewhere,
 pass `orientation` (or `--orientation`): `normal`, `rotated`, `flipped` or
 `flipped-rotated`.
 
-Confidence is a ranking score, not a probability. So far it has been tuned only
-on generated images.
+Confidence is a ranking score, not a probability. So far it has been tuned on
+generated images and two real cards.
+
+Printed text and logos are ignored if they are paler or patchier than a hole.
+Solid print as dark as the holes is usually marked uncertain, but a few such
+marks can still be read as punches.
 
 ## Development
 

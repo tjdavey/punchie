@@ -67,3 +67,16 @@ def place(image, mask, *, size=(1900, 1100), scale=1.0, angle=0.0, tilt=0.0,
     if noise:
         photo += np.random.default_rng(seed).normal(0, noise, photo.shape)
     return np.clip(photo, 0, 255).astype(np.uint8)
+
+
+def print_logo(image, mask, centre, darkness, *, patchy=0.0, radius=84, seed=0):
+    """Print a ring and a bar in ink. Darkness 1 is black; holes stay holes."""
+    ink = np.zeros(mask.shape, np.uint8)
+    cv2.circle(ink, centre, radius, 1, 13)
+    cv2.rectangle(ink, (centre[0] - 55, centre[1] + 20), (centre[0] + 55, centre[1] + 36), 1, -1)
+    texture = np.random.default_rng(seed).normal(0, patchy, mask.shape).astype(np.float32)
+    texture = cv2.GaussianBlur(texture, (0, 0), 1.0) * 3  # restore strength lost to blurring
+    strength = np.clip(darkness + texture, 0, 1)[..., None]
+    printed = (image * (1 - strength)).astype(np.uint8)
+    where = (ink == 1) & (mask == 255)
+    image[where] = printed[where]
