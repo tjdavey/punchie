@@ -71,4 +71,19 @@ def _load(source: str | os.PathLike | np.ndarray) -> np.ndarray:
     image = cv2.imdecode(data, cv2.IMREAD_COLOR) if data.size else None
     if image is None:
         raise ImageLoadError(f"cannot decode {source} as an image")
+    layers = cv2.imdecode(data, cv2.IMREAD_UNCHANGED)
+    if layers is not None and layers.ndim == 3 and layers.shape[2] == 4:
+        opacity = layers[..., 3] / np.float32(np.iinfo(layers.dtype).max)
+        if opacity.min() < 1 and opacity.shape == image.shape[:2]:
+            return _on_black(image, opacity)
     return image
+
+
+def _on_black(image: np.ndarray, opacity: np.ndarray) -> np.ndarray:
+    """Replace transparent areas, whose hidden colours mean nothing, with black.
+
+    The border lets the outline be found on a card cut out to its very edges.
+    """
+    image = np.rint(image * opacity[..., None]).astype(np.uint8)
+    border = max(10, round(0.02 * max(image.shape[:2])))
+    return cv2.copyMakeBorder(image, *[border] * 4, cv2.BORDER_CONSTANT, value=(0, 0, 0))

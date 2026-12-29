@@ -109,6 +109,21 @@ def test_exif_rotation_is_applied(tmp_path):
     assert punchie.read(path, orientation="normal").text == TEXT
 
 
+@pytest.mark.parametrize("margin", [0, 8])
+def test_transparent_surroundings_are_background(tmp_path, margin):
+    punches = punch("CUT OUT 123")
+    image, mask = draw(punches)
+    image[mask == 0] = 255  # cut-outs often hide white behind transparent pixels
+    image = np.dstack([image, mask])
+    image = cv2.copyMakeBorder(image, *[margin] * 4, cv2.BORDER_CONSTANT,
+                               value=(255, 255, 255, 0))
+    path = tmp_path / "card.png"
+    cv2.imwrite(str(path), image)
+    card = punchie.read(path)
+    np.testing.assert_array_equal(card.punches, punches)
+    assert card.uncertain_columns == ()
+
+
 def test_unreadable_files_are_reported(tmp_path):
     with pytest.raises(punchie.ImageLoadError):
         punchie.read(tmp_path / "missing.png")
