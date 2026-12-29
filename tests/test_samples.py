@@ -7,10 +7,36 @@ import pytest
 
 import punchie
 from cards import punch
+from punchie.rectify import ORIENTATIONS
 
 SAMPLES = Path(__file__).parent / "samples"
 IMAGES = sorted(p for p in SAMPLES.glob("*/*")
                 if p.suffix.lower() in {".jpg", ".jpeg", ".png", ".tif", ".tiff"})
+
+MOST_WRONG = 4  # columns, or 5% of a card
+
+# Cards that Punchie cannot read yet. Remove an entry once its card passes.
+TIGHT_CROP = "cropped so closely that the background colour is misjudged"
+KNOWN_PROBLEMS = {
+    "user_id_sample_00.normal.jpg": TIGHT_CROP,
+    "general_purpose_sample_00.normal.jpg": "cropped closely; a wider border alone does not fix it",
+    "jcl_sample_00.normal.jpg": TIGHT_CROP,
+    "fortran_sample_00.jpg": "logo ink is as dark as the holes",
+    "blank_sample_00.normal.jpg": TIGHT_CROP,
+}
+
+
+def sample_parameters():
+    for path in IMAGES:
+        reason = KNOWN_PROBLEMS.get(path.name)
+        marks = [pytest.mark.xfail(reason=reason, strict=True)] if reason else []
+        yield pytest.param(path, marks=marks, id=f"{path.parent.name}/{path.name}")
+
+
+def orientation_of(path):
+    """Return the orientation in a name such as deck-01.normal.jpg."""
+    ending = Path(path.stem).suffix.removeprefix(".")
+    return ending if ending in ORIENTATIONS else "auto"
 
 
 def printable(text):
@@ -40,11 +66,17 @@ def test_comparison_marks_each_kind_of_difference():
     assert lines[3] == "          " + " !?x##"
 
 
+def test_orientation_is_taken_from_the_file_name():
+    assert orientation_of(Path("deck-01.flipped-rotated.jpg")) == "flipped-rotated"
+    assert orientation_of(Path("deck-01.jpg")) == "auto"
+    assert orientation_of(Path("deck.01.jpg")) == "auto"
+
+
 @pytest.mark.skipif(not IMAGES, reason="no real samples yet")
-@pytest.mark.parametrize("path", IMAGES, ids=lambda p: f"{p.parent.name}/{p.name}")
-def test_real_card_has_no_silent_errors(path, record_property, capsys):
+@pytest.mark.parametrize("path", list(sample_parameters()))
+def test_real_card_is_read(path, record_property, capsys):
     encoding = path.parent.name
-    card = punchie.read(path, encoding=encoding)
+    card = punchie.read(path, encoding=encoding, orientation=orientation_of(path))
     uncertain = set(card.uncertain_columns)
     transcription = path.with_suffix(".txt")
     if not transcription.exists():
@@ -64,3 +96,4 @@ def test_real_card_has_no_silent_errors(path, record_property, capsys):
         print(comparison(text, card.text, wrong, uncertain, card.aperture_columns))
         print("          ! wrong   x wrong but flagged   ? correct but flagged   # film")
     assert not silent, f"card columns wrong but not marked uncertain: {silent}"
+    assert len(wrong) <= MOST_WRONG, f"{len(wrong)} columns are wrong"

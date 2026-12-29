@@ -1,0 +1,1 @@
+      WRITE(6,600)(N,SUM(2,N),SUM(3,N),SUM(4,N),N=1,30)
