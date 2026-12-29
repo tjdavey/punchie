@@ -25,22 +25,21 @@ Include flat scans and handheld photos, then run:
 For each card, this prints the transcription above the decoded text, with a mark
 under each problem column:
 
-- `!` wrong, with no warning (the test fails)
+- `!` wrong, with no warning
 - `x` wrong, but marked uncertain
 - `?` correct, but marked uncertain
 - `#` covered by the film of an aperture card; leave these columns blank in the
   text file
 
-A card passes if no wrong column goes unflagged and at most 4 columns are wrong.
-Cards that cannot be read yet are listed with a reason under `KNOWN_PROBLEMS` in
-`tests/test_samples.py`. They count as expected failures until they pass.
+A card passes only if all 80 columns are right. A wrong column fails the test even
+if Punchie marked it uncertain.
 
 Without a text file, it prints only the decoded text and skips the check. Don't
 use `-n` here, because it hides the comparison.
 
 ## Samples from the Punch Archive
 
-These were reduced to at most 2,400 pixels wide.
+These were reduced to at most 2,400 pixels wide, with transparent areas made black.
 
 | Sample | Archive card |
 |---|---|
@@ -59,6 +58,9 @@ These were reduced to at most 2,400 pixels wide.
 | `ibm029/test_pattern_sample_00` | 00278 |
 | `ibm029/user_id_sample_00` | 00009 |
 | `ibm029/visitor_sample_00` | 00305 |
+
+`fortran_sample_00_green` is a copy of `fortran_sample_00` with the surroundings and
+holes recoloured, as if the card lay on green paper. It is not a separate scan.
 
 In `basic_sample_00`, columns 9 and 49 are punched 8-7, which the 026 does not
 define. The keypunch overprinted a 7 and an 8 there, so the punches were made by

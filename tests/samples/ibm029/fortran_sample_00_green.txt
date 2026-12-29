@@ -1,0 +1,1 @@
+      IF (R1.NE.0..OR.R2.NE.0.) GO TO 2
