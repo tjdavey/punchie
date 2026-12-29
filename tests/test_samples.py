@@ -2,11 +2,11 @@
 
 from pathlib import Path
 
-import numpy as np
 import pytest
 
 import punchie
 from cards import punch
+from punchie.encodings import UNKNOWN, decode
 from punchie.rectify import ORIENTATIONS
 
 SAMPLES = Path(__file__).parent / "samples"
@@ -39,6 +39,18 @@ def orientation_of(path):
     return ending if ending in ORIENTATIONS else "auto"
 
 
+def wrong_columns(punches, text, encoding):
+    """Return the columns that differ from a transcription.
+
+    U+FFFD in the text stands for any pattern that the encoding does not define.
+    """
+    text = text.ljust(80)
+    differs = (punches != punch(text.replace(UNKNOWN, " "), encoding)).any(axis=0)
+    decoded = decode(punches, encoding)
+    return {i for i in range(80)
+            if (decoded[i] != UNKNOWN if text[i] == UNKNOWN else differs[i])}
+
+
 def printable(text):
     return "".join(c if c.isprintable() else "\ufffd" for c in text.ljust(80))
 
@@ -66,6 +78,14 @@ def test_comparison_marks_each_kind_of_difference():
     assert lines[3] == "          " + " !?x##"
 
 
+def test_replacement_character_means_a_pattern_outside_the_encoding():
+    punches = punch("A7", "ibm026")
+    punches[10, 1] = True  # 8-7, which the 026 does not define
+    assert wrong_columns(punches, "A\ufffd", "ibm026") == set()
+    assert wrong_columns(punches, "A7", "ibm026") == {1}
+    assert wrong_columns(punch("AB", "ibm026"), "A\ufffd", "ibm026") == {1}
+
+
 def test_orientation_is_taken_from_the_file_name():
     assert orientation_of(Path("deck-01.flipped-rotated.jpg")) == "flipped-rotated"
     assert orientation_of(Path("deck-01.jpg")) == "auto"
@@ -86,8 +106,7 @@ def test_real_card_is_read(path, record_property, capsys):
         pytest.skip(f"{transcription.name} is missing")
 
     text = transcription.read_text("utf-8").rstrip("\r\n")
-    expected = punch(text, encoding)
-    wrong = {int(i) for i in np.flatnonzero((card.punches != expected).any(axis=0))}
+    wrong = wrong_columns(card.punches, text, encoding)
     silent = sorted(column + 1 for column in wrong - uncertain)
     record_property("wrong_columns", len(wrong))
     with capsys.disabled():  # show the comparison even when the test passes

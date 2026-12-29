@@ -15,6 +15,7 @@ Name files by the kind of card and a number, such as `payroll_sample_01`.
 
 Transcribe the punches by eye, not from Punchie's own output. The first character
 is card column 1, so keep any leading blanks. Trailing blanks may be left out.
+Use `�` (U+FFFD) for a punch that has no character in the card's encoding.
 Include flat scans and handheld photos, then run:
 
 ```bash
@@ -43,10 +44,10 @@ These were reduced to at most 2,400 pixels wide.
 
 | Sample | Archive card |
 |---|---|
+| `ibm026/basic_sample_00` | 00253 |
 | `ibm026/job_control_sample_00` | 00006 (punched) |
 | `ibm029/aperture_sample_02` | 00072-a |
 | `ibm029/aperture_sample_03` | 00323-a |
-| `ibm029/basic_sample_00` | 00253 |
 | `ibm029/blank_sample_00` | 00094 |
 | `ibm029/fortran_sample_00` | 00067 |
 | `ibm029/fortran_sample_01` | 00259-b |
@@ -58,3 +59,7 @@ These were reduced to at most 2,400 pixels wide.
 | `ibm029/test_pattern_sample_00` | 00278 |
 | `ibm029/user_id_sample_00` | 00009 |
 | `ibm029/visitor_sample_00` | 00305 |
+
+In `basic_sample_00`, columns 9 and 49 are punched 8-7, which the 026 does not
+define. The keypunch overprinted a 7 and an 8 there, so the punches were made by
+hand. The author probably meant them as quotation marks.
