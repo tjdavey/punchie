@@ -1,0 +1,120 @@
+"""Warp a located card to a standard size and turn it the right way up."""
+
+from dataclasses import dataclass
+
+import cv2
+import numpy as np
+
+from .errors import OrientationError
+from .formats import CardFormat
+
+PIXELS_PER_INCH = 200
+MARGIN = 30  # pixels of background kept on every side
+_GAP = 6  # pixels next to the card edge that are ignored
+
+ORIENTATIONS = ("auto", "normal", "rotated", "flipped", "flipped-rotated")
+
+# Whether to reverse (rows, columns) to return a card to normal.
+_REVERSALS = {
+    "normal": (False, False),
+    "rotated": (True, True),
+    "flipped": (False, True),
+    "flipped-rotated": (True, False),
+}
+
+
+@dataclass(frozen=True)
+class RectifiedCard:
+    image: np.ndarray  # (h, w, 3) float32, card area only
+    surface: np.ndarray  # (h, w, 3) float32, local colour of the unpunched card
+    ratio: np.ndarray  # (3,) background colour divided by card colour
+
+
+def rectify(image: np.ndarray, corners: np.ndarray, card_format: CardFormat,
+            orientation: str = "auto") -> RectifiedCard:
+    width = round(card_format.width * PIXELS_PER_INCH)
+    height = round(card_format.height * PIXELS_PER_INCH)
+
+    # Shrink large images first, because warping alone would alias.
+    shrink = width / max(np.linalg.norm(corners[1] - corners[0]),
+                         np.linalg.norm(corners[2] - corners[3]))
+    if shrink < 0.7:
+        image = cv2.resize(image, None, fx=shrink, fy=shrink, interpolation=cv2.INTER_AREA)
+        corners = (corners + 0.5) * shrink - 0.5
+
+    target = np.array([[0, 0], [width, 0], [width, height], [0, height]], np.float32)
+    transform = cv2.getPerspectiveTransform(corners.astype(np.float32), target + MARGIN - 0.5)
+    size = (width + 2 * MARGIN, height + 2 * MARGIN)
+    canvas = cv2.warpPerspective(image, transform, size, flags=cv2.INTER_LINEAR)
+    visible = cv2.warpPerspective(np.full(image.shape[:2], 255, np.uint8), transform, size)
+
+    inner = slice(MARGIN, MARGIN + height), slice(MARGIN, MARGIN + width)
+    card = canvas[inner]
+    surface = _card_surface(card, card_format)
+    ratio = _background_ratio(canvas, visible, surface)
+
+    card = card.astype(np.float32)
+    if orientation == "auto":
+        orientation = _detect_orientation(card, surface, ratio, card_format)
+    reverse_rows, reverse_columns = _REVERSALS[orientation]
+    step = (slice(None, None, -1 if reverse_rows else 1),
+            slice(None, None, -1 if reverse_columns else 1))
+    return RectifiedCard(card[step].copy(), surface[step].copy(), ratio)
+
+
+def _card_surface(card: np.ndarray, card_format: CardFormat) -> np.ndarray:
+    """Estimate the unpunched colour of the card at every pixel."""
+    filled = card.copy()
+    cut_w = round(card_format.cut_width * PIXELS_PER_INCH) + _GAP
+    cut_h = round(card_format.cut_height * PIXELS_PER_INCH) + _GAP
+    # Any corner may be cut away, so cover each with card colour from beside it.
+    for rows in (slice(None), slice(None, None, -1)):
+        for columns in (slice(None), slice(None, None, -1)):
+            view = filled[rows, columns]
+            view[:cut_h, :cut_w] = np.median(view[_GAP:cut_h, cut_w:3 * cut_w], axis=(0, 1))
+    # Leave out the outermost pixels, which may be background.
+    inner = filled[_GAP:-_GAP, _GAP:-_GAP].copy()
+    # Holes cover less than half of any neighbourhood, so the median is card.
+    blurred = cv2.medianBlur(inner, 61)
+    blurred = cv2.copyMakeBorder(blurred, _GAP, _GAP, _GAP, _GAP, cv2.BORDER_REPLICATE)
+    return np.maximum(blurred.astype(np.float32), 1.0)
+
+
+def _background_ratio(canvas: np.ndarray, visible: np.ndarray, surface: np.ndarray) -> np.ndarray:
+    """Compare background to the nearest card surface.
+
+    A ratio, unlike a colour, is unaffected by shading across the image.
+    """
+    extended = cv2.copyMakeBorder(surface, MARGIN, MARGIN, MARGIN, MARGIN, cv2.BORDER_REPLICATE)
+    ring = visible == 255
+    ring[MARGIN - _GAP:-(MARGIN - _GAP), MARGIN - _GAP:-(MARGIN - _GAP)] = False
+    if not ring.any():
+        return np.ones(3, np.float32)  # no contrast, so nothing will look certain
+    return np.median(canvas[ring] / extended[ring], axis=0).astype(np.float32)
+
+
+def holeness(image: np.ndarray, surface: np.ndarray, ratio: np.ndarray) -> np.ndarray:
+    """Scale each pixel so that card surface is 0 and background is 1."""
+    difference = surface * (ratio - 1)
+    squared = np.maximum(np.sum(difference**2, axis=-1), 1.0)
+    return np.sum((image - surface) * difference, axis=-1) / squared
+
+
+def _detect_orientation(card: np.ndarray, surface: np.ndarray, ratio: np.ndarray,
+                        card_format: CardFormat) -> str:
+    level = holeness(card, surface, ratio)
+    cut_w = card_format.cut_width * PIXELS_PER_INCH
+    cut_h = card_format.cut_height * PIXELS_PER_INCH
+    ys, xs = np.mgrid[0:int(cut_h), 0:int(cut_w)]
+    # The middle of the cut triangle, clear of its three edges.
+    triangle = (xs / cut_w + ys / cut_h < 0.75) & (xs >= 4) & (ys >= 4)
+    found = []
+    for name, (reverse_rows, reverse_columns) in _REVERSALS.items():
+        view = level[::-1] if reverse_rows else level
+        view = view[:, ::-1] if reverse_columns else view
+        if np.median(view[:int(cut_h), :int(cut_w)][triangle]) > 0.5:
+            found.append(name)
+    if len(found) != 1:
+        raise OrientationError(
+            f"expected one cut corner but found {len(found)}; pass orientation explicitly")
+    return found[0]
