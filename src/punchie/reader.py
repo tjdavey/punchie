@@ -1,0 +1,71 @@
+"""Read a punched card from an image."""
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from .encodings import decode, get_table
+from .errors import ImageLoadError
+from .formats import get_format
+from .locate import locate
+from .rectify import ORIENTATIONS, rectify
+from .sample import UNCERTAIN_BELOW, sample
+
+
+@dataclass(frozen=True, eq=False)
+class Card:
+    """The contents of one card. Column indexes start at 0."""
+
+    punches: np.ndarray  # (rows, columns) bool, read-only
+    confidence: np.ndarray  # (columns,) float, read-only
+    encoding: str
+
+    @property
+    def text(self) -> str:
+        return self.decode()
+
+    @property
+    def uncertain_columns(self) -> tuple[int, ...]:
+        return tuple(int(i) for i in np.flatnonzero(self.confidence < UNCERTAIN_BELOW))
+
+    def decode(self, encoding: str | None = None) -> str:
+        return decode(self.punches, encoding or self.encoding)
+
+
+def read(source: str | os.PathLike | np.ndarray, *, card_format: str = "ibm80",
+         encoding: str = "ibm029", orientation: str = "auto") -> Card:
+    """Read one card from a path, or from a greyscale or BGR uint8 array."""
+    layout = get_format(card_format)
+    get_table(encoding)
+    if orientation not in ORIENTATIONS:
+        raise ValueError(f"unknown orientation {orientation!r}; "
+                         f"expected one of: {', '.join(ORIENTATIONS)}")
+    image = _load(source)
+    rectified = rectify(image, locate(image, layout), layout, orientation)
+    punches, confidence = sample(rectified, layout)
+    punches.setflags(write=False)
+    confidence.setflags(write=False)
+    return Card(punches, confidence, encoding)
+
+
+def _load(source: str | os.PathLike | np.ndarray) -> np.ndarray:
+    if isinstance(source, np.ndarray):
+        if source.dtype != np.uint8 or source.size == 0:
+            raise ValueError("image array must be non-empty and have dtype uint8")
+        if source.ndim == 2:
+            return cv2.cvtColor(source, cv2.COLOR_GRAY2BGR)
+        if source.ndim == 3 and source.shape[2] == 3:
+            return source
+        raise ValueError(f"image array must be greyscale or BGR, not shape {source.shape}")
+    try:
+        data = np.frombuffer(Path(source).read_bytes(), np.uint8)
+    except OSError as error:
+        raise ImageLoadError(f"cannot read {source}: {error.strerror}") from error
+    # IMREAD_COLOR also applies EXIF rotation.
+    image = cv2.imdecode(data, cv2.IMREAD_COLOR) if data.size else None
+    if image is None:
+        raise ImageLoadError(f"cannot decode {source} as an image")
+    return image

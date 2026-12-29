@@ -1,0 +1,133 @@
+import cv2
+import numpy as np
+import pytest
+
+import punchie
+from cards import draw, place, punch
+
+TEXT = "      PROGRAM HELLO  0123456789 ABCDEFGHIJKLMNOPQRSTUVWXYZ .<(+|$*);,%_>?:#@'=\"".ljust(80)
+SPARSE = punch(TEXT)
+DENSE = np.random.default_rng(1).random((12, 80)) < 0.5
+BACKGROUNDS = {"dark": (45, 40, 38), "white": (255, 255, 255), "grey": (128, 128, 128),
+               "wood": (90, 130, 170), "pale": (200, 200, 200), "cream": (180, 212, 228)}
+DISTORTIONS = {
+    "turned": dict(angle=7),
+    "upside-down": dict(angle=184),
+    "sideways": dict(angle=90, size=(1100, 1900)),
+    "tilted": dict(tilt=0.3, angle=4, size=(2200, 1300)),
+    "shadow": dict(shadow=0.6),
+    "blur": dict(blur=3),
+    "heavy-blur": dict(blur=5),
+    "noise": dict(noise=15),
+    "small": dict(scale=0.4, size=(1000, 700)),
+    "everything": dict(angle=7, tilt=0.2, shadow=0.5, blur=1.5, noise=8, scale=0.8),
+}
+
+
+def photo(punches=SPARSE, background=BACKGROUNDS["dark"], cut=True, **options):
+    return place(*draw(punches, background=background, cut=cut), background=background, **options)
+
+
+def wrong_columns(card, punches):
+    return set(np.flatnonzero((card.punches != punches).any(axis=0)))
+
+
+@pytest.mark.parametrize("punches", [SPARSE, DENSE, np.zeros((12, 80), bool)],
+                         ids=["text", "dense", "empty"])
+@pytest.mark.parametrize("background", ["dark", "white", "grey", "wood"])
+def test_undistorted_cards_are_read_perfectly(punches, background):
+    card = punchie.read(photo(punches, BACKGROUNDS[background]))
+    assert np.array_equal(card.punches, punches)
+    assert card.uncertain_columns == ()
+
+
+@pytest.mark.parametrize("punches", [SPARSE, DENSE], ids=["text", "dense"])
+@pytest.mark.parametrize("background", BACKGROUNDS)
+@pytest.mark.parametrize("distortion", DISTORTIONS)
+def test_errors_are_never_silent(punches, background, distortion):
+    image = photo(punches, BACKGROUNDS[background], **DISTORTIONS[distortion])
+    try:
+        card = punchie.read(image)
+    except (punchie.CardNotFoundError, punchie.OrientationError):
+        assert background in ("pale", "cream")  # refusing is only fair at low contrast
+        return
+    assert wrong_columns(card, punches) <= set(card.uncertain_columns)
+
+
+@pytest.mark.parametrize("distortion", sorted(set(DISTORTIONS) - {"heavy-blur"}))
+def test_moderate_distortion_is_read_perfectly(distortion):
+    card = punchie.read(photo(**DISTORTIONS[distortion]))
+    assert card.text == TEXT
+
+
+def test_result_can_be_decoded_again_and_is_read_only():
+    card = punchie.read(photo(punch("X = (A + B)", "ibm026")), encoding="ibm026")
+    assert card.text == "X = (A + B)".ljust(80)
+    assert card.decode("ibm029") == "X # %A & B<".ljust(80)
+    assert card.confidence.shape == (80,)
+    with pytest.raises(ValueError):
+        card.punches[0, 0] = True
+    with pytest.raises(ValueError):
+        card.confidence[0] = 1
+
+
+def test_unknown_pattern_keeps_its_punches_and_confidence():
+    punches = np.zeros((12, 80), bool)
+    punches[3:6, 0] = True
+    card = punchie.read(photo(punches))
+    assert card.text[0] == "\ufffd"
+    assert card.punches[3:6, 0].all()
+    assert card.uncertain_columns == ()
+
+
+def test_explicit_orientation_reads_a_card_without_a_cut():
+    image = photo(cut=False)[::-1, ::-1].copy()
+    with pytest.raises(punchie.OrientationError):
+        punchie.read(image)
+    assert punchie.read(image, orientation="rotated").text == TEXT
+
+
+def test_greyscale_arrays_and_paths_are_accepted(tmp_path):
+    image = photo()
+    assert punchie.read(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)).text == TEXT
+    path = tmp_path / "card.png"
+    cv2.imwrite(str(path), image)
+    assert punchie.read(path).text == TEXT
+    assert punchie.read(str(path)).text == TEXT
+
+
+def test_exif_rotation_is_applied(tmp_path):
+    # Orientation 3 says the stored image is upside down. An explicit
+    # orientation would then give the wrong text if EXIF were ignored.
+    ok, data = cv2.imencode(".jpg", photo()[::-1, ::-1])
+    assert ok
+    tiff = b"MM\0*\0\0\0\x08" + b"\0\x01" + b"\x01\x12\0\x03\0\0\0\x01\0\x03\0\0" + b"\0\0\0\0"
+    body = b"Exif\0\0" + tiff
+    segment = b"\xff\xe1" + (len(body) + 2).to_bytes(2, "big") + body
+    path = tmp_path / "turned.jpg"
+    path.write_bytes(data.tobytes()[:2] + segment + data.tobytes()[2:])
+    assert punchie.read(path, orientation="normal").text == TEXT
+
+
+def test_unreadable_files_are_reported(tmp_path):
+    with pytest.raises(punchie.ImageLoadError):
+        punchie.read(tmp_path / "missing.png")
+    for content in (b"", b"not an image"):
+        path = tmp_path / "bad.png"
+        path.write_bytes(content)
+        with pytest.raises(punchie.ImageLoadError):
+            punchie.read(path)
+
+
+@pytest.mark.parametrize("options", [
+    dict(card_format="x"), dict(encoding="x"), dict(orientation="x")])
+def test_bad_options_are_rejected(options):
+    with pytest.raises(ValueError):
+        punchie.read(photo(), **options)
+
+
+@pytest.mark.parametrize("array", [
+    np.zeros((10, 10, 4), np.uint8), np.zeros((10, 10), float), np.zeros((0, 0), np.uint8)])
+def test_bad_arrays_are_rejected(array):
+    with pytest.raises(ValueError):
+        punchie.read(array)
