@@ -79,13 +79,16 @@ These were reduced to at most 2,400 pixels wide, with transparent areas made bla
 | Sample | Archive card |
 |---|---|
 | `ibm026/basic_sample_00` | 00253 |
+| `ibm026/fortran_sample_00` | 00096 |
 | `ibm026/job_control_sample_00` | 00006 (punched) |
+| `ibm026-commercial/test_pattern_sample_00` | 00309 |
 | `ibm029/aperture_sample_02` | 00072-a |
 | `ibm029/aperture_sample_03` | 00323-a |
 | `ibm029/blank_sample_00` | 00094 |
 | `ibm029/fortran_sample_00` | 00067 |
 | `ibm029/fortran_sample_01` | 00259-b |
 | `ibm029/general_purpose_sample_00` | 00022 |
+| `ibm029/general_purpose_sample_01` | 00132-a |
 | `ibm029/jcl_sample_00` | 00066-a |
 | `ibm029/payroll_sample_00` | 00190-a |
 | `ibm029/payroll_sample_01` | 00190-b |
@@ -100,3 +103,6 @@ holes recoloured, as if the card lay on green paper. It is not a separate scan.
 In `basic_sample_00`, columns 9 and 49 are punched 8-7, which the 026 does not
 define. The keypunch overprinted a 7 and an 8 there, so the punches were made by
 hand. The author probably meant them as quotation marks.
+
+`general_purpose_sample_01` has no printing, so its encoding is a guess. Only column
+15 depends on it: `<` in `ibm029`, `)` in `ibm026` or `⌑` in `ibm026-commercial`.

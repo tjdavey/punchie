@@ -172,7 +172,7 @@ _UNUSUAL = {
     **dict.fromkeys("@<>[]|¬¢\\^`~⌑", 2),
 }
 _SENSELESS = 4
-_MAX_UNUSUAL = 8  # a card may well show a whole character set
+_MAX_UNUSUAL = 3  # a card may show a whole character set, unusual symbols and all
 _NOT_TEXT = 3  # different senseless characters that mean the card may not hold text at all
 _DOUBT = 2.5  # encodings closer than this to the best are possible too
 

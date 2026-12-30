@@ -128,6 +128,11 @@ def test_card_with_every_029_symbol_is_read_as_029():
     assert detect(punch(".<(+|$*);,%_>?:#@'=\""))[0] == "ibm029"
 
 
+def test_whole_character_set_does_not_rule_out_an_encoding():
+    # Every symbol appears once, so the unusual ones are no evidence.
+    assert "ibm026-commercial" in detect(punch("&.⌑-$*/,%#@", "ibm026-commercial"))
+
+
 def test_signed_zero_is_read_as_ebcdic():
     assert detect(punch("BALANCE 0012}", "ebcdic"))[0] == "ebcdic"
 
