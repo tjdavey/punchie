@@ -2,10 +2,6 @@
 
 A column is a 12-bit integer. Row 12 is bit 11, row 11 is bit 10, row 0 is
 bit 9, and rows 1 to 9 are bits 8 to 0.
-
-Sources:
-  Jones: https://homepage.divms.uiowa.edu/~jones/cards/codes.html
-  FIPS 14: https://nvlpubs.nist.gov/nistpubs/Legacy/FIPS/fipspub14.pdf
 """
 
 import numpy as np
@@ -134,18 +130,6 @@ _TABLES: dict[str, dict[int, str]] = {
     "ibm1401": _bcd("&", "␢#@:>√", "~.⌑(<⯒", "~$*);Δ", "⧧,%='\"", "?", "!"),
     "ebcdic": _ebcdic(),
     "ascii": _ascii(),
-    # Electrologica
-    "ebcd": _bcd("&", ":#@'=\"", "[.<(+|", "]$*);^", "\\,%_>?"),
-    "ibmel": _bcd("∧", ":#∨'=\"", "].<(+|", "[$*);¬", "⏨,%_>?"),
-    # DEC, 1972 handbook. Jones warns that the 026 table may contain misprints.
-    "dec026": _bcd("+", "_=@^'\\", "?.)]<!", ":$*[>&", ";,(\"#%"),
-    "dec029": _bcd("&", ":#@'=\"", "[.<(+^", "!$*);\\", "],%_>?"),
-    # Control Data uses 12-0 and 11-0 in place of 12-8-2 and 11-8-2.
-    "cdc": _bcd("+", ":=≠≤%[", "~.)≥¬;", "~$*↑↓>", "],(→≡∧", "<", "∨"),
-    # Jones prints the GE arrows as ^ and _, noting that they should be arrows.
-    "ge600": _bcd("&", "[#@:>?", "+.](<\\", "↑$*);'", "←,%=\"!"),
-    # Jones inferred this table from one card.
-    "univac1108": _bcd("+", "&=':>@", "·.)[<#", "·$*];Δ", "≠,(%\\⌑"),
 }
 
 

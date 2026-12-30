@@ -13,6 +13,27 @@ both names: `fortran_sample_00.normal.jpg` and `fortran_sample_00.normal.txt`.
 
 Name files by the kind of card and a number, such as `payroll_sample_01`.
 
+## Many photos of one card
+
+Give the card its own folder, with one `card.txt` that all its photos share:
+
+```
+tests/samples/ibm029/photo_sample_00/card.txt
+tests/samples/ibm029/photo_sample_00/flat_daylight.jpg
+tests/samples/ibm029/photo_sample_00/tilted_30_lamp.jpg
+tests/samples/ibm029/photo_sample_00/upside_down_shadow.jpg
+```
+
+Name each photo after its angle and conditions. Corners of the card, or one
+whole end, may be covered or out of the picture. If that hides holes, give the photo its own text
+file with the same name as the photo, and put `░` (U+2591) for each column that
+cannot be read in full. Punchie passes only if it marks those columns uncertain.
+
+Save photos as JPEG, PNG or TIFF; iPhone HEIC files are
+not picked up. Remove location data before committing photos.
+
+## Transcribing and testing
+
 Transcribe the punches by eye, not from Punchie's own output. The first character
 is card column 1, so keep any leading blanks. Trailing blanks may be left out.
 Use `�` (U+FFFD) for a punch that has no character in the card's encoding.
@@ -31,11 +52,25 @@ under each problem column:
 - `#` covered by the film of an aperture card; leave these columns blank in the
   text file
 
-A card passes only if all 80 columns are right. A wrong column fails the test even
+A card passes only if all 80 columns are right, apart from any marked `░`. A wrong column fails the test even
 if Punchie marked it uncertain.
 
 Without a text file, it prints only the decoded text and skips the check. Don't
 use `-n` here, because it hides the comparison.
+
+## Contact sheet
+
+To check the results by eye, save them all as one image:
+
+```bash
+.venv/bin/pytest tests/test_samples.py -n 4 --contact-sheet=contact-sheet.png
+```
+
+Add `-k photo_sample_01`, for example, to include only some samples. Each tile shows
+the photo with the outline found in green and any hidden parts shaded red. Beside it
+is the flattened card with a box around each punch: green if it matches the
+transcription, red if it was missed, blue if it should not be there, and grey if it
+is not checked. Above the columns, yellow means uncertain and red means wrong.
 
 ## Samples from the Punch Archive
 

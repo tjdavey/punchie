@@ -5,36 +5,71 @@ import numpy as np
 
 from .errors import CardNotFoundError
 from .formats import CardFormat
+from .grid import hidden_parts, holes_fit, locate_by_holes
 
 _WORKING_SIZE = 1600
 _MIN_AREA_FRACTION = 0.05
 _MIN_FILL = 0.94
 _ASPECT_TOLERANCE = 1.4  # allows for foreshortening in angled photos
+_MIN_SUPPORT = 0.75
+# Outlines this poor are used only if holes are found where they should be.
+_DOUBTFUL_ASPECT_TOLERANCE = 1.7
+_DOUBTFUL_SUPPORT = 0.4
 
 
 def locate(image: np.ndarray, card_format: CardFormat) -> np.ndarray:
     """Return corners as a (4, 2) float32 array, clockwise in the image.
 
+    See locate_card.
+    """
+    return locate_card(image, card_format)[0]
+
+
+def locate_card(image: np.ndarray, card_format: CardFormat):
+    """Return the corners of a card, and a list of polygons that are hidden.
+
     The first edge is a long edge, and is the top edge if the card is turned by
     no more than 45 degrees. A cut corner is extrapolated to where the uncut
-    corner would be.
+    corner would be, and so is one that is covered or outside the image.
     """
     scale = min(1.0, _WORKING_SIZE / max(image.shape[:2]))
     small = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
     best, best_score = None, 0.0
+    doubtful = []
     for mask in _masks(small):
         contours, _ = cv2.findContours(mask, cv2.RETR_LIST, cv2.CHAIN_APPROX_NONE)
         for contour in contours:
-            quad, score = _fit(contour, small.shape[:2], card_format)
-            if quad is not None and score > best_score:
+            quad, score, sound = _fit(contour, small.shape[:2], card_format)
+            if quad is not None and not sound:
+                doubtful.append((score, quad))
+            elif quad is not None and score > best_score:
                 best, best_score = quad, score
     if best is None:
-        raise CardNotFoundError("no card outline found; the whole card must be visible "
-                                "with some background on every side")
+        corners, hidden = locate_by_holes(image, small, scale, _distinct(doubtful), card_format)
+        if corners is not None:
+            return _order(corners).astype(np.float32), hidden
+        raise CardNotFoundError("no card outline found; at least three sides of the card "
+                                "must be visible, with some background around them")
     best = _snap(best, small)
     # Map pixel centres back to the original resolution.
     corners = (_order(best) + 0.5) / scale - 0.5
-    return corners.astype(np.float32)
+    if not holes_fit(image, corners, card_format):
+        outlines = [_order(best), *_distinct(doubtful)]
+        better, hidden = locate_by_holes(image, small, scale, outlines, card_format)
+        if better is not None:
+            return _order(better).astype(np.float32), hidden
+    hidden = [(part + 0.5) / scale - 0.5 for part in hidden_parts(small, best, card_format)]
+    return corners.astype(np.float32), hidden
+
+
+def _distinct(scored: list, count: int = 4) -> list[np.ndarray]:
+    """Return the best-scoring quadrilaterals that differ from one another."""
+    chosen = []
+    for _, quad in sorted(scored, key=lambda item: -item[0]):
+        quad = _order(quad)
+        if all(np.abs(quad - other).max() > 8 for other in chosen):
+            chosen.append(quad)
+    return chosen[:count]
 
 
 def _masks(image: np.ndarray):
@@ -54,39 +89,66 @@ def _masks(image: np.ndarray):
         yield cv2.bitwise_not(local)
         for low, high in ((20, 60), (50, 150)):
             yield cv2.dilate(cv2.Canny(channel, low, high), kernel)
+    yield from _colour_masks(lab)
+
+
+def _colour_masks(lab: np.ndarray, count: int = 6):
+    """Group pixels by colour, to separate a card from another that it touches."""
+    lab = lab.astype(np.float32)
+    lab[..., 0] *= 0.5  # shading matters less than hue
+    pixels = lab[::8, ::8].reshape(-1, 3)
+    # Start from colours far apart, not random ones, so results are repeatable.
+    centres = [np.median(pixels, axis=0)]
+    while len(centres) < count:
+        gap = np.min([np.linalg.norm(pixels - c, axis=1) for c in centres], axis=0)
+        centres.append(pixels[np.argsort(gap)[int(0.98 * len(gap))]])
+    centres = np.array(centres)
+    for _ in range(12):
+        nearest = np.linalg.norm(pixels[:, None] - centres, axis=-1).argmin(axis=1)
+        centres = np.array([pixels[nearest == i].mean(axis=0) if (nearest == i).any()
+                            else centres[i] for i in range(count)])
+    distance = np.stack([np.square(lab - c).sum(axis=-1) for c in centres])
+    labels = distance.argmin(axis=0)
+    for i in range(count):
+        mask = (labels == i).astype(np.uint8) * 255
+        yield cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
 
 
 def _fit(contour: np.ndarray, shape: tuple[int, int], card_format: CardFormat):
-    """Fit a quadrilateral to a contour and score it; (None, 0) if implausible."""
+    """Fit a quadrilateral to a contour and score it; (None, 0, False) if implausible.
+
+    The last value says whether the outline is good enough to use by itself.
+    """
     image_area = shape[0] * shape[1]
     x, y, w, h = cv2.boundingRect(contour)
     if w * h < _MIN_AREA_FRACTION * image_area:
-        return None, 0.0
+        return None, 0.0, False
     if x <= 1 or y <= 1 or x + w >= shape[1] - 1 or y + h >= shape[0] - 1:
-        return None, 0.0  # touches the image border
+        return None, 0.0, False  # touches the image border
     hull = cv2.convexHull(contour)
     hull_area = cv2.contourArea(hull)
     if hull_area < _MIN_AREA_FRACTION * image_area:
-        return None, 0.0
+        return None, 0.0, False
     quad = _enclosing_quad(cv2.approxPolyDP(hull, 0.004 * cv2.arcLength(hull, True), True))
     if quad is None:
-        return None, 0.0
+        return None, 0.0, False
     quad = _refine(quad, contour.reshape(-1, 2).astype(np.float32))
     if quad is None or not cv2.isContourConvex(quad.astype(np.float32)):
-        return None, 0.0
+        return None, 0.0, False
     quad_area = cv2.contourArea(quad.astype(np.float32))
     if quad_area <= 0:
-        return None, 0.0
+        return None, 0.0, False
     fill = min(hull_area / quad_area, quad_area / hull_area)
     sides = np.linalg.norm(quad - np.roll(quad, -1, axis=0), axis=1)
     pair = sorted((sides[0] + sides[2], sides[1] + sides[3]))
     error = max(pair[1] / pair[0] / card_format.aspect, card_format.aspect * pair[0] / pair[1])
-    if fill < _MIN_FILL or error > _ASPECT_TOLERANCE:
-        return None, 0.0
+    if fill < _MIN_FILL or error > _DOUBTFUL_ASPECT_TOLERANCE:
+        return None, 0.0, False
     support = _edge_support(quad, contour.reshape(-1, 2).astype(np.float32))
-    if support < 0.75:
-        return None, 0.0
-    return quad, support * fill / error * np.sqrt(quad_area / image_area)
+    if support < _DOUBTFUL_SUPPORT:
+        return None, 0.0, False
+    sound = error <= _ASPECT_TOLERANCE and support >= _MIN_SUPPORT
+    return quad, support * fill / error * np.sqrt(quad_area / image_area), sound
 
 
 def _enclosing_quad(polygon: np.ndarray) -> np.ndarray | None:

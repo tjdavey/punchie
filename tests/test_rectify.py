@@ -1,6 +1,8 @@
+import cv2
 import numpy as np
 import pytest
 
+import punchie
 from cards import CREAM, DARK, draw, place, punch
 from punchie.errors import OrientationError
 from punchie.formats import IBM80
@@ -47,3 +49,15 @@ def test_card_without_a_cut_needs_an_explicit_orientation():
     with pytest.raises(OrientationError, match="orientation"):
         rectify(photo, corners, IBM80)
     assert rectify(photo, corners, IBM80, "normal").image.shape == (650, 1475, 3)
+
+
+def test_shadow_on_a_corner_is_not_a_corner_cut():
+    yellow, grey = (75, 198, 247), (85, 117, 128)
+    photo = place(*draw(punch("SHADOW"), card=yellow, background=grey), background=grey)
+    # The 1475 x 650 card is centred, so this covers its bottom right corner.
+    shadow = np.zeros(photo.shape[:2], np.uint8)
+    cv2.fillConvexPoly(shadow, np.array([[1600, 900], [1720, 740], [1720, 900]]), 1)
+    photo[shadow > 0] = (photo[shadow > 0] * [0.5, 0.58, 0.65]).astype(np.uint8)
+    for picture in (photo, cv2.rotate(photo, cv2.ROTATE_180)):
+        card = punchie.read(picture)
+        assert np.array_equal(card.punches, punch("SHADOW"))

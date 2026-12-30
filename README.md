@@ -35,9 +35,12 @@ colour as the card may not be detected.
 
 ## Taking a good image
 
-- Show the whole card, with some background on every side.
+- Show the whole card, with some background on every side. Corners, or one
+  whole end, may be covered or out of the picture: columns with a hidden hole
+  position are marked uncertain, and hidden positions read as unpunched. The end
+  nearest the punches must be visible, or `CardNotFoundError` is raised.
 - Use a background that contrasts with the card. Dark and plain is best.
-- One card per image.
+- One card per image. If cards overlap, Punchie prefers one with a complete outline.
 - In a cut-out image, transparent areas count as a black background.
 
 Punchie works out which way up the card is from its corner cut, which it expects

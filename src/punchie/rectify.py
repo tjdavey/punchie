@@ -1,5 +1,6 @@
 """Warp a located card to a standard size and turn it the right way up."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import cv2
@@ -12,6 +13,8 @@ from .formats import CardFormat
 PIXELS_PER_INCH = 200
 MARGIN = 30  # pixels of background kept on every side
 _GAP = 6  # pixels next to the card edge that are ignored
+_TOO_DARK = 0.2  # a background darker than this, relative to the card, has no clear hue
+_SAME_HUE = 0.15  # radians between two colours
 
 ORIENTATIONS = ("auto", "normal", "rotated", "flipped", "flipped-rotated")
 
@@ -31,10 +34,12 @@ class RectifiedCard:
     ratio: np.ndarray  # (3,) background colour divided by card colour
     window: tuple[int, int, int, int] | None = None  # film: left, top, right, bottom
     blur: tuple[float, float] = (0.0, 0.0)  # sigma across and down, in pixels
+    hidden: np.ndarray | None = None  # (h, w) bool, covered or outside the picture
 
 
 def rectify(image: np.ndarray, corners: np.ndarray, card_format: CardFormat,
-            orientation: str = "auto") -> RectifiedCard:
+            orientation: str = "auto", hidden: Sequence[np.ndarray] = ()) -> RectifiedCard:
+    """Flatten a card. `hidden` is the parts of it that cannot be seen, as polygons in the image."""
     width = round(card_format.width * PIXELS_PER_INCH)
     height = round(card_format.height * PIXELS_PER_INCH)
 
@@ -44,6 +49,7 @@ def rectify(image: np.ndarray, corners: np.ndarray, card_format: CardFormat,
     if shrink < 0.7:
         image = cv2.resize(image, None, fx=shrink, fy=shrink, interpolation=cv2.INTER_AREA)
         corners = (corners + 0.5) * shrink - 0.5
+        hidden = [(part + 0.5) * shrink - 0.5 for part in hidden]
 
     target = np.array([[0, 0], [width, 0], [width, height], [0, height]], np.float32)
     transform = cv2.getPerspectiveTransform(corners.astype(np.float32), target + MARGIN - 0.5)
@@ -52,6 +58,17 @@ def rectify(image: np.ndarray, corners: np.ndarray, card_format: CardFormat,
     visible = cv2.warpPerspective(np.full(image.shape[:2], 255, np.uint8), transform, size)
 
     inner = slice(MARGIN, MARGIN + height), slice(MARGIN, MARGIN + width)
+    covered = visible < 255
+    for part in hidden:
+        outline = cv2.perspectiveTransform(part[None].astype(np.float32), transform)[0]
+        mask = np.zeros(covered.shape, np.uint8)
+        cv2.fillConvexPoly(mask, np.rint(outline).astype(np.int32), 1)
+        reach = _GAP + 1  # the edge of what covers the card is not exact
+        covered |= cv2.dilate(mask, np.ones((reach, reach), np.uint8)) > 0
+        visible[covered] = 0
+    missing = covered[inner].copy() if covered[inner].any() else None
+    if missing is not None:
+        canvas[covered] = np.median(canvas[inner][~missing], axis=0)
     card = canvas[inner]
     window = find_window(card, PIXELS_PER_INCH)
     surface = _card_surface(card, card_format, window)
@@ -75,7 +92,8 @@ def rectify(image: np.ndarray, corners: np.ndarray, card_format: CardFormat,
         if reverse_rows:
             top, bottom = height - bottom, height - top
         window = left, top, right, bottom
-    return RectifiedCard(card[step].copy(), surface[step].copy(), ratio, window, blur)
+    return RectifiedCard(card[step].copy(), surface[step].copy(), ratio, window, blur,
+                         None if missing is None else missing[step].copy())
 
 
 def _card_surface(card: np.ndarray, card_format: CardFormat,
@@ -151,6 +169,7 @@ def holeness(image: np.ndarray, surface: np.ndarray, ratio: np.ndarray) -> np.nd
 def _detect_orientation(card: np.ndarray, surface: np.ndarray, ratio: np.ndarray,
                         card_format: CardFormat) -> str:
     level = holeness(card, surface, ratio)
+    relative = card / surface
     cut_w = card_format.cut_width * PIXELS_PER_INCH
     cut_h = card_format.cut_height * PIXELS_PER_INCH
     ys, xs = np.mgrid[0:int(cut_h), 0:int(cut_w)]
@@ -158,11 +177,29 @@ def _detect_orientation(card: np.ndarray, surface: np.ndarray, ratio: np.ndarray
     triangle = (xs / cut_w + ys / cut_h < 0.75) & (xs >= 4) & (ys >= 4)
     found = []
     for name, (reverse_rows, reverse_columns) in _REVERSALS.items():
-        view = level[::-1] if reverse_rows else level
-        view = view[:, ::-1] if reverse_columns else view
-        if np.median(view[:int(cut_h), :int(cut_w)][triangle]) > 0.5:
+        turn = (slice(None, None, -1 if reverse_rows else 1),
+                slice(None, None, -1 if reverse_columns else 1))
+        corner = level[turn][:int(cut_h), :int(cut_w)][triangle]
+        colour = np.median(relative[turn][:int(cut_h), :int(cut_w)][triangle], axis=0)
+        if np.median(corner) > 0.5 and not _is_shaded_card(colour, ratio):
             found.append(name)
     if len(found) != 1:
         raise OrientationError(
             f"expected one cut corner but found {len(found)}; pass orientation explicitly")
     return found[0]
+
+
+def _is_shaded_card(colour: np.ndarray, ratio: np.ndarray) -> bool:
+    """Return whether a dark corner has the card's hue rather than the background's.
+
+    Both colours are relative to the card. A shadow darkens the card but hardly changes
+    its hue. If the background has nearly the same hue as the card, this cannot tell.
+    """
+    def angle(a, b):
+        size = np.linalg.norm(a) * np.linalg.norm(b)
+        return np.arccos(np.clip(a @ b / max(size, 1e-6), -1, 1))
+
+    card = np.ones(3)
+    if np.linalg.norm(ratio) < _TOO_DARK or angle(ratio, card) < _SAME_HUE:
+        return False
+    return bool(angle(colour, card) < angle(colour, ratio))

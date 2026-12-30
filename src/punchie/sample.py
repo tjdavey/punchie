@@ -1,8 +1,11 @@
 """Measure every hole position on a rectified card."""
 
+from dataclasses import replace
+
 import cv2
 import numpy as np
 
+from .backing import SAME_COLOUR, clear_holes, hole_colours
 from .formats import CardFormat
 from .rectify import PIXELS_PER_INCH, RectifiedCard, holeness
 
@@ -15,6 +18,11 @@ _BLOCK = 10  # columns that share one shift
 _DOUBTFUL = 0.25  # highest confidence for a mark that is only partly like a hole
 _SPECKLED = 0.025  # typical difference between neighbouring pixels in patchy ink
 _COLOUR_TOLERANCE = 25.0  # colour difference put down to paper grain and lighting
+_MIN_TO_STRAIGHTEN = 8  # holes
+_BACKED_MATCH = 0.9
+_MIN_BACKED = 4  # holes needed to accept another background colour
+_MAX_OFF_CENTRE = 5  # pixels between a hole-shaped mark and its grid position
+_BLURRED_BRIGHTER = 0.1  # how much blur may lighten a hole, as a fraction of the card
 _WINDOW_EDGE = 3  # pixels around film that are also ignored
 
 
@@ -41,21 +49,36 @@ def sample(card: RectifiedCard, card_format: CardFormat) -> tuple[np.ndarray, np
     ways get low confidence.
 
     Positions covered by film are never punches and do not affect confidence.
+    Positions hidden in the image are never punches either, but leave their column
+    uncertain.
     """
     smooth = cv2.blur(card.image, (3, 3))
-    raw = holeness(smooth, card.surface, card.ratio).astype(np.float32)
-    if card.window:
-        left, top, right, bottom = card.window
-        raw[max(0, top - _WINDOW_EDGE):bottom + _WINDOW_EDGE,
-            max(0, left - _WINDOW_EDGE):right + _WINDOW_EDGE] = 0
-    # A pixel far past the background colour is ink or deep shadow, not a hole.
-    lenient = np.where(raw > 1.25, np.maximum(2.5 - raw, 0.5), np.maximum(raw, -0.5))
-    # Black ink is partly like a coloured background, so mark down other colours.
-    level = np.where(lenient > 0, np.maximum(lenient - _mismatch(card, smooth, raw), 0), lenient)
+    raw, lenient, level = _levels(card, smooth)
+    contrast = _contrast(card)
 
     xs = np.rint(card_format.column_centres() * PIXELS_PER_INCH - 0.5).astype(int)
     ys = np.rint(card_format.row_centres() * PIXELS_PER_INCH - 0.5).astype(int)
     grid = _aligned_grid(level, ys, xs, card_format)
+    # Something else, such as another card, may lie behind some or all of the holes.
+    odd, likely, marks, colours, centres = clear_holes(
+        smooth / card.surface, ys, xs, card_format, PIXELS_PER_INCH)
+    shaded_holes, shaded_marks = _shaded_holes(card, odd, likely, marks, colours)
+    unexplained = _filter(level, card_format)[0][centres] <= 0.5
+    odd &= unexplained
+    likely &= unexplained
+    marks &= unexplained
+    backed_holes = np.zeros(odd.shape, bool)
+    for ratio in hole_colours(odd, likely, marks, colours, _MIN_BACKED):
+        backed = replace(card, ratio=ratio)
+        _, other_lenient, other_level = _levels(backed, smooth)
+        lenient = np.maximum(lenient, other_lenient)
+        level = np.maximum(level, other_level)
+        backed_holes |= likely & (np.linalg.norm(colours - ratio, axis=-1) < SAME_COLOUR)
+        contrast = np.minimum(contrast, _contrast(backed))
+        grid = _aligned_grid(level, ys, xs, card_format)
+    off_centre = np.maximum(abs(centres[0] - grid[0]), abs(centres[1] - grid[1]))
+    backed_holes |= shaded_holes & (off_centre <= _MAX_OFF_CENTRE)
+    shaded_marks &= off_centre <= _MAX_OFF_CENTRE
     # Compare each pixel with a hole as it would look with this image's blur.
     hole = _blurred_hole(card.blur, card_format)
     typical = float(hole.mean())
@@ -66,6 +89,8 @@ def sample(card: RectifiedCard, card_format: CardFormat) -> tuple[np.ndarray, np
         return np.clip((patches - needed) / 0.2 + 0.5, 0, 1).mean(axis=(2, 3))
 
     matched = match(level)
+    # Lighting varies the colour inside these, but their outline is exact.
+    matched[backed_holes] = np.maximum(matched[backed_holes], _BACKED_MATCH)
     _, around = _measure(level, grid, card_format)
     sides = (around > 0.6 * typical).sum(axis=0)
     # A dark stroke through this position shows on two sides or more. On one side
@@ -84,12 +109,37 @@ def sample(card: RectifiedCard, card_format: CardFormat) -> tuple[np.ndarray, np
     shaded, _ = _measure(_shaded(card, smooth), grid, card_format)
     doubtful |= (matched <= 0.5) & (match(lenient) > 0.5) & (shaded > 0.8)
     doubtful |= ~punches & (dark > 0.8) & ((dark_around > 0.5).sum(axis=0) == 0)
+    doubtful |= (odd | shaded_marks) & ~punches
     confidence[doubtful] = np.minimum(confidence[doubtful], _DOUBTFUL)
 
-    contrast = np.linalg.norm(card.surface * (card.ratio - 1), axis=-1) / np.sqrt(3)
     visibility = np.clip(contrast[grid] / _FULL_CONTRAST, 0, 1)
     sharpness = np.clip((typical - 0.45) / 0.3, 0, 1)
+    if card.hidden is not None:
+        hidden = cv2.dilate(card.hidden.astype(np.uint8), np.ones(hole.shape, np.uint8))[grid] > 0
+        punches &= ~hidden
+        confidence[hidden] = 0
     return punches, (confidence * visibility * sharpness).min(axis=0).astype(np.float64)
+
+
+def _shaded_holes(card: RectifiedCard, clear: np.ndarray, likely: np.ndarray,
+                  marks: np.ndarray, colours: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Return which marks are holes that show the background in shadow, and which may be.
+
+    A card shades what lies behind it, more so where a shadow falls on the card, so its
+    holes can be darker than the background around it. So can ink, but few printed marks
+    have the exact outline of a hole. Against a background paler than the card, any ink
+    is darker, so this says nothing.
+    """
+    brightness = colours.mean(axis=-1)
+    dark = brightness < card.ratio.mean()
+    if card.ratio.mean() < 1 and (dark & clear).sum() >= _MIN_BACKED:
+        # Handwriting and pale print say nothing about marks as dark as the holes.
+        limit = brightness[dark & clear].max()
+        voting = dark & (brightness <= limit)
+        if (voting & likely).sum() > 0.5 * (voting & marks).sum():
+            dark &= brightness <= limit + _BLURRED_BRIGHTER
+            return dark & likely, dark & marks
+    return np.zeros(dark.shape, bool), np.zeros(dark.shape, bool)
 
 
 def _mismatch(card: RectifiedCard, image: np.ndarray, level: np.ndarray) -> np.ndarray:
@@ -123,6 +173,24 @@ def _speckled(card: RectifiedCard, grid: tuple[np.ndarray, np.ndarray],
                         axis=(2, 3))
     noise = float(np.median(texture[clear_holes])) if clear_holes.any() else 0.0
     return texture > max(_SPECKLED, 2 * noise)
+
+
+def _levels(card: RectifiedCard, image: np.ndarray) -> tuple[np.ndarray, ...]:
+    """Return how like the background each pixel is: raw, by brightness, and by colour."""
+    raw = holeness(image, card.surface, card.ratio).astype(np.float32)
+    if card.window:
+        left, top, right, bottom = card.window
+        raw[max(0, top - _WINDOW_EDGE):bottom + _WINDOW_EDGE,
+            max(0, left - _WINDOW_EDGE):right + _WINDOW_EDGE] = 0
+    # A pixel far past the background colour is ink or deep shadow, not a hole.
+    lenient = np.where(raw > 1.25, np.maximum(2.5 - raw, 0.5), np.maximum(raw, -0.5))
+    # Black ink is partly like a coloured background, so mark down other colours.
+    level = np.where(lenient > 0, np.maximum(lenient - _mismatch(card, image, raw), 0), lenient)
+    return raw, lenient, level
+
+
+def _contrast(card: RectifiedCard) -> np.ndarray:
+    return np.linalg.norm(card.surface * (card.ratio - 1), axis=-1) / np.sqrt(3)
 
 
 def _blurred_hole(blur: tuple[float, float], card_format: CardFormat) -> np.ndarray:
@@ -190,4 +258,42 @@ def _aligned_grid(level: np.ndarray, ys: np.ndarray, xs: np.ndarray, card_format
                      - 0.01 * (abs(shift[0]) + abs(shift[1])))
         rows[:, block] += dy
         columns[:, block] += dx
-    return rows, columns
+    return _straightened(maps, level, rows, columns, ys, xs, card_format)
+
+
+def _straightened(maps, level: np.ndarray, rows: np.ndarray, columns: np.ndarray,
+                  ys: np.ndarray, xs: np.ndarray, card_format: CardFormat):
+    """Correct drift that changes within a block, as on a card that is not quite flat.
+
+    Fits a smooth drift to the holes themselves, and keeps it only if they line up better.
+    """
+    def distinct(y, x):
+        inside, around = _measure(level, (y, x), card_format, maps)
+        return np.maximum(np.clip(inside, 0, 1) - np.clip(around, 0, 1).max(axis=0), 0)
+
+    before = distinct(rows, columns)
+    best, best_rows, best_columns = before.copy(), rows.copy(), columns.copy()
+    for dy in range(-_MAX_SHIFT, _MAX_SHIFT + 1):
+        for dx in range(-_MAX_SHIFT, _MAX_SHIFT + 1):
+            score = distinct(rows + dy, columns + dx)
+            better = score > best
+            best[better] = score[better]
+            best_rows[better], best_columns[better] = (rows + dy)[better], (columns + dx)[better]
+    holes = best > 0.6
+    if holes.sum() < _MIN_TO_STRAIGHTEN:
+        return rows, columns
+    down, across = np.meshgrid(np.linspace(-1, 1, len(ys)), np.linspace(-1, 1, len(xs)),
+                               indexing="ij")
+    terms = np.stack([np.ones_like(down), down, across, down * across], axis=-1)
+    drift = np.stack([best_rows - ys[:, None], best_columns - xs], axis=-1).astype(float)
+    a, b, weight = terms[holes], drift[holes], np.ones(int(holes.sum()))
+    # The small penalty stops a few holes from implying a large drift far away.
+    penalty = np.diag([0.0, 0.3, 0.3, 0.3])
+    for _ in range(5):
+        fit = np.linalg.solve(a.T @ (a * weight[:, None]) + penalty, a.T @ (b * weight[:, None]))
+        weight = 1 / np.maximum(np.linalg.norm(a @ fit - b, axis=1), 1.0)
+    moved = np.clip(np.rint(terms @ fit), -2 * _MAX_SHIFT, 2 * _MAX_SHIFT).astype(int)
+    new_rows, new_columns = ys[:, None] + moved[..., 0], xs + moved[..., 1]
+    if np.square(distinct(new_rows, new_columns)).sum() <= np.square(before).sum():
+        return rows, columns
+    return new_rows, new_columns

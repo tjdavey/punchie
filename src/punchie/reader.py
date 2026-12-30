@@ -10,7 +10,7 @@ import numpy as np
 from .encodings import decode, get_table
 from .errors import ImageLoadError
 from .formats import get_format
-from .locate import locate
+from .locate import locate_card
 from .rectify import ORIENTATIONS, rectify
 from .sample import UNCERTAIN_BELOW, covered_columns, sample
 
@@ -47,7 +47,8 @@ def read(source: str | os.PathLike | np.ndarray, *, card_format: str = "ibm80",
         raise ValueError(f"unknown orientation {orientation!r}; "
                          f"expected one of: {', '.join(ORIENTATIONS)}")
     image = _load(source)
-    rectified = rectify(image, locate(image, layout), layout, orientation)
+    corners, hidden = locate_card(image, layout)
+    rectified = rectify(image, corners, layout, orientation, hidden)
     punches, confidence = sample(rectified, layout)
     punches.setflags(write=False)
     confidence.setflags(write=False)

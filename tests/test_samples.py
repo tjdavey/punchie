@@ -2,16 +2,40 @@
 
 from pathlib import Path
 
+import cv2
 import pytest
 
 import punchie
-from cards import punch
+from cards import draw, place, punch
+from contact_sheet import BLUE, GREEN, RED, draw_tile, join_tiles
 from punchie.encodings import UNKNOWN, decode
 from punchie.rectify import ORIENTATIONS
 
 SAMPLES = Path(__file__).parent / "samples"
-IMAGES = sorted(p for p in SAMPLES.glob("*/*")
-                if p.suffix.lower() in {".jpg", ".jpeg", ".png", ".tif", ".tiff"})
+COVERED = "\u2591"  # a column whose holes something hides in this photo
+
+
+def find_images(samples):
+    """Return images in <encoding>/ and, for many photos of one card, <encoding>/<card>/."""
+    return sorted(p for pattern in ("*/*", "*/*/*") for p in samples.glob(pattern)
+                  if p.suffix.lower() in {".jpg", ".jpeg", ".png", ".tif", ".tiff"})
+
+
+def encoding_of(path, samples):
+    return path.relative_to(samples).parts[0]
+
+
+def transcription_of(path, samples):
+    """Return the text file for an image.
+
+    Photos in a card's own folder share one, unless a photo has its own.
+    """
+    if path.parent.parent == samples or path.with_suffix(".txt").exists():
+        return path.with_suffix(".txt")
+    return path.parent / "card.txt"
+
+
+IMAGES = find_images(SAMPLES)
 
 
 def orientation_of(path):
@@ -20,16 +44,20 @@ def orientation_of(path):
     return ending if ending in ORIENTATIONS else "auto"
 
 
-def wrong_columns(punches, text, encoding):
+def wrong_columns(punches, text, encoding, uncertain=()):
     """Return the columns that differ from a transcription.
 
     U+FFFD in the text stands for any pattern that the encoding does not define.
+    COVERED stands for a column that nobody could read, which must be uncertain.
     """
+    covered = {i for i, character in enumerate(text) if character == COVERED}
+    text = text.replace(COVERED, " ")
     text = text.ljust(80)
     differs = (punches != punch(text.replace(UNKNOWN, " "), encoding)).any(axis=0)
     decoded = decode(punches, encoding)
-    return {i for i in range(80)
-            if (decoded[i] != UNKNOWN if text[i] == UNKNOWN else differs[i])}
+    wrong = {i for i in range(80)
+             if (decoded[i] != UNKNOWN if text[i] == UNKNOWN else differs[i])}
+    return (wrong - covered) | (covered - set(uncertain))
 
 
 def printable(text):
@@ -67,32 +95,86 @@ def test_replacement_character_means_a_pattern_outside_the_encoding():
     assert wrong_columns(punch("AB", "ibm026"), "A\ufffd", "ibm026") == {1}
 
 
+def test_covered_columns_need_only_be_uncertain():
+    text = COVERED * 2 + "CD"
+    assert wrong_columns(punch("XYCD"), text, "ibm029", uncertain={0, 1}) == set()
+    assert wrong_columns(punch("XYCD"), text, "ibm029", uncertain={0}) == {1}
+    assert wrong_columns(punch("XYCE"), text, "ibm029", uncertain={0, 1, 3}) == {3}
+
+
+def test_photos_in_a_card_folder_share_one_transcription(tmp_path):
+    single = tmp_path / "ibm029" / "deck.jpg"
+    photo = tmp_path / "ibm026" / "photo_sample_00" / "angled.JPG"
+    for path in (single, photo):
+        path.parent.mkdir(parents=True)
+        path.touch()
+    assert find_images(tmp_path) == [photo, single]
+    assert encoding_of(photo, tmp_path) == "ibm026"
+    assert transcription_of(photo, tmp_path) == photo.parent / "card.txt"
+    assert transcription_of(single, tmp_path) == single.with_suffix(".txt")
+    photo.with_suffix(".txt").touch()
+    assert transcription_of(photo, tmp_path) == photo.with_suffix(".txt")
+
+
 def test_orientation_is_taken_from_the_file_name():
     assert orientation_of(Path("deck-01.flipped-rotated.jpg")) == "flipped-rotated"
     assert orientation_of(Path("deck-01.jpg")) == "auto"
     assert orientation_of(Path("deck.01.jpg")) == "auto"
 
 
+def test_contact_sheet_shows_matched_missed_and_extra_punches(tmp_path):
+    path = tmp_path / "card.png"
+    cv2.imwrite(str(path), place(*draw(punch("AB"))))
+    card = punchie.read(path)
+
+    def colours(expected):
+        tile = draw_tile(path, "auto", "card", "result", True, card=card,
+                         expected=punch(expected))
+        flattened = join_tiles([tile])[120:, 420:]
+        return {name for name, colour in (("match", GREEN), ("missed", RED), ("extra", BLUE))
+                if (flattened == colour).all(axis=-1).any()}
+
+    assert colours("AB") == {"match"}
+    assert colours("ABC") == {"match", "missed"}
+    assert colours("A") == {"match", "extra"}
+
+
 @pytest.mark.skipif(not IMAGES, reason="no real samples yet")
 @pytest.mark.parametrize("path", IMAGES,
-                         ids=lambda path: f"{path.parent.name}/{path.name}")
-def test_real_card_is_read(path, record_property, capsys):
-    encoding = path.parent.name
-    card = punchie.read(path, encoding=encoding, orientation=orientation_of(path))
+                         ids=lambda path: path.relative_to(SAMPLES).as_posix())
+def test_real_card_is_read(path, record_property, capsys, save_tile):
+    encoding = encoding_of(path, SAMPLES)
+    name, orientation = path.relative_to(SAMPLES).as_posix(), orientation_of(path)
+    try:
+        card = punchie.read(path, encoding=encoding, orientation=orientation)
+    except punchie.PunchieError as error:
+        if save_tile:
+            save_tile(name, draw_tile(path, orientation, name, f"NOT READ: {error}", False))
+        raise
     uncertain = set(card.uncertain_columns)
-    transcription = path.with_suffix(".txt")
+    transcription = transcription_of(path, SAMPLES)
     if not transcription.exists():
         with capsys.disabled():
-            print(f"\n\n{path.name} ({encoding}): no transcription to compare")
+            print(f"\n\n{path.relative_to(SAMPLES)} ({encoding}): no transcription to compare")
             print(f"decoded  |{printable(card.text)}|")
+        if save_tile:
+            save_tile(name, draw_tile(path, orientation, name, "no transcription", True, card=card))
         pytest.skip(f"{transcription.name} is missing")
 
     text = transcription.read_text("utf-8").rstrip("\r\n")
-    wrong = wrong_columns(card.punches, text, encoding)
+    wrong = wrong_columns(card.punches, text, encoding, uncertain)
     silent = sorted(column + 1 for column in wrong - uncertain)
     record_property("wrong_columns", len(wrong))
+    if save_tile:
+        result = (f"{80 - len(wrong)}/80 columns correct, {len(uncertain)} uncertain, "
+                  f"{len(silent)} wrong without warning")
+        known = "".join(" " if c in (COVERED, UNKNOWN) else c for c in text)
+        save_tile(name, draw_tile(
+            path, orientation, name, result, not wrong, card=card, wrong=wrong,
+            expected=punch(known, encoding),
+            unchecked=[i for i, c in enumerate(text) if c in (COVERED, UNKNOWN)]))
     with capsys.disabled():  # show the comparison even when the test passes
-        print(f"\n\n{path.name} ({encoding}): {80 - len(wrong)}/80 columns correct, "
+        print(f"\n\n{path.relative_to(SAMPLES)} ({encoding}): {80 - len(wrong)}/80 columns correct, "
               f"{len(uncertain)} uncertain, {len(silent)} wrong without warning")
         print(comparison(text, card.text, wrong, uncertain, card.aperture_columns))
         print("          ! wrong   x wrong but flagged   ? correct but flagged   # film")
