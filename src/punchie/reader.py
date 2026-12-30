@@ -68,23 +68,28 @@ def _load(source: str | os.PathLike | np.ndarray) -> np.ndarray:
         data = np.frombuffer(Path(source).read_bytes(), np.uint8)
     except OSError as error:
         raise ImageLoadError(f"cannot read {source}: {error.strerror}") from error
+    if data.size and data[0] != 0xFF:  # a JPEG has no transparency
+        layers = cv2.imdecode(data, cv2.IMREAD_UNCHANGED)
+        if layers is not None and layers.ndim == 3 and layers.shape[2] == 4:
+            return _on_black(layers)
     # IMREAD_COLOR also applies EXIF rotation.
     image = cv2.imdecode(data, cv2.IMREAD_COLOR) if data.size else None
     if image is None:
         raise ImageLoadError(f"cannot decode {source} as an image")
-    layers = cv2.imdecode(data, cv2.IMREAD_UNCHANGED)
-    if layers is not None and layers.ndim == 3 and layers.shape[2] == 4:
-        opacity = layers[..., 3] / np.float32(np.iinfo(layers.dtype).max)
-        if opacity.min() < 1 and opacity.shape == image.shape[:2]:
-            return _on_black(image, opacity)
     return image
 
 
-def _on_black(image: np.ndarray, opacity: np.ndarray) -> np.ndarray:
+def _on_black(layers: np.ndarray) -> np.ndarray:
     """Replace transparent areas, whose hidden colours mean nothing, with black.
 
     The border lets the outline be found on a card cut out to its very edges.
     """
-    image = np.rint(image * opacity[..., None]).astype(np.uint8)
+    full = np.iinfo(layers.dtype).max
+    if layers.dtype != np.uint8:
+        layers = np.rint(layers * (255 / full)).astype(np.uint8)
+    image, partly = layers[..., :3].copy(), layers[..., 3] < 255
+    if not partly.any():
+        return image
+    image[partly] = np.rint(image[partly] * (layers[..., 3:][partly] / 255))
     border = max(10, round(0.02 * max(image.shape[:2])))
     return cv2.copyMakeBorder(image, *[border] * 4, cv2.BORDER_CONSTANT, value=(0, 0, 0))

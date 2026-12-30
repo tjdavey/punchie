@@ -7,7 +7,9 @@ import numpy as np
 import pytest
 
 import punchie
-from cards import draw, place, punch
+from cards import CREAM, draw, place, punch
+from punchie.formats import IBM80
+from punchie.grid import _Edges, _Grid
 
 TEXT = "//STEP1   EXEC   PROC=FORTRANG,PARM.CMP='LIST,MAP' 0123456789 ABCDEFGHIJKLMNOPQR"[:80]
 SIZE = (1900, 1500)
@@ -145,3 +147,23 @@ def test_columns_are_not_guessed_at_if_the_end_nearest_the_punches_is_hidden():
     photo = place(*draw(punch("//STEP1   EXEC   PROC=FORTRANG")), size=SIZE, noise=3, blur=1)
     with pytest.raises(punchie.CardNotFoundError, match="cannot be numbered"):
         punchie.read(end_covered(photo, "left", 0, 140), orientation="normal")
+
+
+def test_end_against_a_card_of_the_same_colour_is_not_hidden():
+    photo = place(*draw(punch(TEXT)), size=SIZE)
+    background = (photo == photo[0, 0]).all(axis=2)
+    end = (SIZE[0] + 1475) // 2
+    under = np.zeros(background.shape, bool)
+    under[300:1200, end - 60:end + 190] = True
+    under[425:1075, :end] = False  # leave the holes alone
+    photo[background & under] = CREAM
+    photo[425:1075, end:end + 4] = np.array(CREAM) * 0.95  # a slight shadow at the edge
+    photo = cv2.GaussianBlur(photo, (0, 0), 1)
+    assert not check(photo, TEXT, most_uncertain=2)
+
+
+def test_holes_all_in_one_row_do_not_fix_the_outline():
+    grid = _Grid(IBM80)
+    row = grid.first + np.arange(14)[:, None] * [grid.pitch[0], 0]
+    blank = _Edges(np.full((700, 1500, 3), 200, np.uint8))
+    assert np.array_equal(grid._to_edges(row, row, np.eye(3), blank, 1.0), np.eye(3))

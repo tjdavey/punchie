@@ -85,3 +85,17 @@ def test_holes_darker_than_the_background_are_read():
     card = punchie.read(photo, orientation="normal")
     assert np.array_equal(card.punches, punch(TEXT))
     assert not card.uncertain_columns
+
+
+@pytest.mark.parametrize("darkness", [0.6, 0.45, 0.3])
+def test_a_few_holes_in_deep_shade_are_never_lost_silently(darkness):
+    orange, teal = (80, 150, 235), (150, 140, 60)
+    punches = punch("ABC 123 XYZ HELLO")
+    image, mask = draw(punches, card=orange, background=teal)
+    for row, column in np.argwhere(punches)[[3, 11]]:
+        x, y = IBM80.column_centres()[column] * 200, IBM80.row_centres()[row] * 200
+        hole = np.s_[round(y - 13):round(y + 13), round(x - 6):round(x + 6)]
+        image[hole] = image[hole] * darkness
+    card = punchie.read(place(image, mask, background=teal, blur=1, noise=3))
+    wrong = np.flatnonzero((card.punches != punches).any(axis=0))
+    assert set(wrong) <= set(card.uncertain_columns)

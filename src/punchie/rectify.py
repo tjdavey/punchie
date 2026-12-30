@@ -6,14 +6,16 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
-from .aperture import coarse_surface, find_window
+from .aperture import find_window
 from .errors import OrientationError
 from .formats import CardFormat
+from .geometry import flatten
 
 PIXELS_PER_INCH = 200
 MARGIN = 30  # pixels of background kept on every side
 _GAP = 6  # pixels next to the card edge that are ignored
 _TOO_DARK = 0.2  # a background darker than this, relative to the card, has no clear hue
+_MIN_CUT = 0.45  # how much of a cut corner must show background; print may fill 0.42
 _SAME_HUE = 0.15  # radians between two colours
 
 ORIENTATIONS = ("auto", "normal", "rotated", "flipped", "flipped-rotated")
@@ -43,18 +45,8 @@ def rectify(image: np.ndarray, corners: np.ndarray, card_format: CardFormat,
     width = round(card_format.width * PIXELS_PER_INCH)
     height = round(card_format.height * PIXELS_PER_INCH)
 
-    # Shrink large images first, because warping alone would alias.
-    shrink = width / max(np.linalg.norm(corners[1] - corners[0]),
-                         np.linalg.norm(corners[2] - corners[3]))
-    if shrink < 0.7:
-        image = cv2.resize(image, None, fx=shrink, fy=shrink, interpolation=cv2.INTER_AREA)
-        corners = (corners + 0.5) * shrink - 0.5
-        hidden = [(part + 0.5) * shrink - 0.5 for part in hidden]
-
-    target = np.array([[0, 0], [width, 0], [width, height], [0, height]], np.float32)
-    transform = cv2.getPerspectiveTransform(corners.astype(np.float32), target + MARGIN - 0.5)
-    size = (width + 2 * MARGIN, height + 2 * MARGIN)
-    canvas = cv2.warpPerspective(image, transform, size, flags=cv2.INTER_LINEAR)
+    canvas, transform = flatten(image, corners, (width, height), MARGIN)
+    size = canvas.shape[1::-1]
     visible = cv2.warpPerspective(np.full(image.shape[:2], 255, np.uint8), transform, size)
 
     inner = slice(MARGIN, MARGIN + height), slice(MARGIN, MARGIN + width)
@@ -70,11 +62,11 @@ def rectify(image: np.ndarray, corners: np.ndarray, card_format: CardFormat,
     if missing is not None:
         canvas[covered] = np.median(canvas[inner][~missing], axis=0)
     card = canvas[inner]
-    window = find_window(card, PIXELS_PER_INCH)
+    window, coarse = find_window(card, PIXELS_PER_INCH)
     surface = _card_surface(card, card_format, window)
     ratio = _background_ratio(canvas, visible, surface)
     # A large block of dark print is not card surface.
-    coarse = np.maximum(coarse_surface(card, PIXELS_PER_INCH), 1.0)
+    coarse = np.maximum(coarse, 1.0)
     printed = holeness(surface, coarse, ratio) > 0.5
     surface[printed] = coarse[printed]
     blur = _edge_blur(canvas, surface, ratio)
@@ -162,12 +154,13 @@ def _edge_blur(canvas: np.ndarray, surface: np.ndarray, ratio: np.ndarray) -> tu
 def holeness(image: np.ndarray, surface: np.ndarray, ratio: np.ndarray) -> np.ndarray:
     """Scale each pixel so that card surface is 0 and background is 1."""
     difference = surface * (ratio - 1)
-    squared = np.maximum(np.sum(difference**2, axis=-1), 1.0)
-    return np.sum((image - surface) * difference, axis=-1) / squared
+    squared = np.maximum(np.einsum("...i,...i", difference, difference), 1.0)
+    return np.einsum("...i,...i", image - surface, difference) / squared
 
 
 def _detect_orientation(card: np.ndarray, surface: np.ndarray, ratio: np.ndarray,
                         card_format: CardFormat) -> str:
+    card = cv2.blur(card, (5, 5))  # noise would blur the difference between light and dark
     level = holeness(card, surface, ratio)
     relative = card / surface
     cut_w = card_format.cut_width * PIXELS_PER_INCH
@@ -179,9 +172,9 @@ def _detect_orientation(card: np.ndarray, surface: np.ndarray, ratio: np.ndarray
     for name, (reverse_rows, reverse_columns) in _REVERSALS.items():
         turn = (slice(None, None, -1 if reverse_rows else 1),
                 slice(None, None, -1 if reverse_columns else 1))
-        corner = level[turn][:int(cut_h), :int(cut_w)][triangle]
-        colour = np.median(relative[turn][:int(cut_h), :int(cut_w)][triangle], axis=0)
-        if np.median(corner) > 0.5 and not _is_shaded_card(colour, ratio):
+        dark = triangle & (level[turn][:int(cut_h), :int(cut_w)] > 0.5)
+        if dark.sum() > _MIN_CUT * triangle.sum() and not _is_shaded_card(
+                np.median(relative[turn][:int(cut_h), :int(cut_w)][dark], axis=0), ratio):
             found.append(name)
     if len(found) != 1:
         raise OrientationError(

@@ -1,7 +1,6 @@
 """Punched card layouts, described as data. All dimensions are in inches."""
 
 from dataclasses import dataclass
-from typing import Literal
 
 import numpy as np
 
@@ -19,7 +18,6 @@ class CardFormat:
     row_pitch: float
     hole_width: float
     hole_height: float
-    hole_shape: Literal["rectangle", "circle"]
     cut_width: float  # extent of the top-left corner cut along the top edge
     cut_height: float  # extent of the cut along the left edge
 
@@ -46,7 +44,6 @@ IBM80 = CardFormat(
     row_pitch=0.25,
     hole_width=0.055,
     hole_height=0.125,
-    hole_shape="rectangle",
     cut_width=0.25,
     cut_height=0.433,
 )
