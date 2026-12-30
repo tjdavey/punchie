@@ -24,7 +24,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                         metavar="NAME", help="character encoding (default: %(default)s); one of: "
                         + ", ".join(_ENCODINGS))
     parser.add_argument("-r", "--orientation", default="auto", choices=ORIENTATIONS,
-                        help="how the card lies in the image (default: %(default)s)")
+                        help="which way up the card is; auto uses its corner cut "
+                        "(default: %(default)s)")
+    parser.add_argument("--reversed", action="store_true", help="the image shows the back")
     parser.add_argument("-o", "--output", default="text", choices=("text", "punches", "json"),
                         help="what to print (default: %(default)s)")
     args = parser.parse_args(argv)
@@ -32,7 +34,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     status = 0
     for path in args.images:
         try:
-            card = read(path, encoding=args.encoding, orientation=args.orientation)
+            card = read(path, encoding=args.encoding, orientation=args.orientation,
+                        reversed=args.reversed)
         except PunchieError as error:
             print(f"punchie: {path}: {error}", file=sys.stderr)
             status = 1
@@ -79,4 +82,5 @@ def _json(path: str, card: Card) -> str:
         "confidence": [round(float(value), 3) for value in card.confidence],
         "uncertain_columns": list(card.uncertain_columns),
         "aperture_columns": list(card.aperture_columns),
+        "orientation": card.orientation,
     })

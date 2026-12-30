@@ -18,8 +18,8 @@ class CardFormat:
     row_pitch: float
     hole_width: float
     hole_height: float
-    cut_width: float  # extent of the top-left corner cut along the top edge
-    cut_height: float  # extent of the cut along the left edge
+    cut_width: float  # extent of the corner cut along the top edge
+    cut_height: float  # extent of the cut along the side edge
 
     @property
     def aspect(self) -> float:

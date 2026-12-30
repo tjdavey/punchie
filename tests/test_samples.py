@@ -39,10 +39,11 @@ def transcription_of(path, samples):
 IMAGES = find_images(SAMPLES)
 
 
-def orientation_of(path):
-    """Return the orientation in a name such as deck-01.normal.jpg."""
-    ending = Path(path.stem).suffix.removeprefix(".")
-    return ending if ending in ORIENTATIONS else "auto"
+def view_of(path):
+    """Return the options in a name such as deck-01.rotated.reversed.jpg."""
+    endings = path.stem.split(".")[1:]
+    return {"orientation": next((e for e in endings if e in ORIENTATIONS), "auto"),
+            "reversed": "reversed" in endings}
 
 
 def punches_in(grid):
@@ -133,10 +134,12 @@ def test_photos_in_a_card_folder_share_one_transcription(tmp_path):
     assert transcription_of(photo, tmp_path) == photo.with_suffix(".txt")
 
 
-def test_orientation_is_taken_from_the_file_name():
-    assert orientation_of(Path("deck-01.flipped-rotated.jpg")) == "flipped-rotated"
-    assert orientation_of(Path("deck-01.jpg")) == "auto"
-    assert orientation_of(Path("deck.01.jpg")) == "auto"
+@pytest.mark.parametrize("name, orientation, reversed", [
+    ("deck-01.jpg", "auto", False), ("deck.01.jpg", "auto", False),
+    ("deck-01.rotated.jpg", "rotated", False), ("deck-01.reversed.jpg", "auto", True),
+    ("deck-01.rotated.reversed.jpg", "rotated", True)])
+def test_view_is_taken_from_the_file_name(name, orientation, reversed):
+    assert view_of(Path(name)) == {"orientation": orientation, "reversed": reversed}
 
 
 def test_contact_sheet_shows_matched_missed_and_extra_punches(tmp_path):
@@ -145,7 +148,7 @@ def test_contact_sheet_shows_matched_missed_and_extra_punches(tmp_path):
     card = punchie.read(path)
 
     def colours(expected):
-        tile = draw_tile(path, "auto", "card", "result", True, card=card,
+        tile = draw_tile(path, {}, "card", "result", True, card=card,
                          expected=punch(expected))
         flattened = join_tiles([tile])[120:, 420:]
         return {name for name, colour in (("match", GREEN), ("missed", RED), ("extra", BLUE))
@@ -161,12 +164,12 @@ def test_contact_sheet_shows_matched_missed_and_extra_punches(tmp_path):
                          ids=lambda path: path.relative_to(SAMPLES).as_posix())
 def test_real_card_is_read(path, record_property, capsys, save_tile):
     encoding = encoding_of(path, SAMPLES)
-    name, orientation = path.relative_to(SAMPLES).as_posix(), orientation_of(path)
+    name, view = path.relative_to(SAMPLES).as_posix(), view_of(path)
     try:
-        card = punchie.read(path, orientation=orientation)
+        card = punchie.read(path, **view)
     except punchie.PunchieError as error:
         if save_tile:
-            save_tile(name, draw_tile(path, orientation, name, f"NOT READ: {error}", False))
+            save_tile(name, draw_tile(path, view, name, f"NOT READ: {error}", False))
         raise
     uncertain = set(card.uncertain_columns)
     if encoding == "binary":
@@ -179,7 +182,7 @@ def test_real_card_is_read(path, record_property, capsys, save_tile):
             print(f"\n\n{path.relative_to(SAMPLES)} ({encoding}): no transcription to compare")
             print(f"decoded  |{printable(decoded)}|")
         if save_tile:
-            save_tile(name, draw_tile(path, orientation, name, "no transcription", True, card=card))
+            save_tile(name, draw_tile(path, view, name, "no transcription", True, card=card))
         pytest.skip(f"{transcription.name} is missing")
 
     text = transcription.read_text("utf-8").rstrip("\r\n")
@@ -191,7 +194,7 @@ def test_real_card_is_read(path, record_property, capsys, save_tile):
                   f"{len(silent)} wrong without warning")
         known = "".join(" " if c in (COVERED, UNKNOWN) else c for c in text)
         save_tile(name, draw_tile(
-            path, orientation, name, result, not wrong, card=card, wrong=wrong,
+            path, view, name, result, not wrong, card=card, wrong=wrong,
             expected=punches_in(text) if encoding == "binary" else punch(known, encoding),
             unchecked=[i for i, c in enumerate(text) if c in (COVERED, UNKNOWN)]))
     with capsys.disabled():  # show the comparison even when the test passes

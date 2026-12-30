@@ -11,7 +11,7 @@ from .encodings import BINARY, decode, detect, get_table
 from .errors import ImageLoadError
 from .formats import get_format
 from .locate import locate_card
-from .rectify import ORIENTATIONS, rectify
+from .rectify import ORIENTATIONS, Orientation, rectify
 from .sample import UNCERTAIN_BELOW, covered_columns, sample
 
 
@@ -24,6 +24,7 @@ class Card:
     encoding: str  # "binary" if the card does not hold text
     aperture_columns: tuple[int, ...] = ()  # covered by an aperture card's microfilm
     possible_encodings: tuple[str, ...] = ()  # others that fit, but give different text
+    orientation: Orientation = Orientation.NORMAL  # how it lay in the image, as in EXIF
 
     @property
     def text(self) -> str | None:
@@ -42,11 +43,14 @@ class Card:
 
 
 def read(source: str | os.PathLike | np.ndarray, *, card_format: str = "ibm80",
-         encoding: str = "auto", orientation: str = "auto") -> Card:
+         encoding: str = "auto", orientation: str = "auto", reversed: bool = False) -> Card:
     """Read one card from a path, or from a greyscale or BGR uint8 array.
 
     By default, the encoding is the likeliest for the symbols on the card, or "binary"
-    if they make no sense as text.
+    if they make no sense as text. The corner cut shows which way up the card is, unless
+    `orientation` does: "normal" if its top is at the top or left of the image, or
+    "rotated" if at the bottom or right. With neither, it is taken to be "normal". The
+    image is taken to show the front, or the back if `reversed`.
     """
     layout = get_format(card_format)
     if encoding not in ("auto", BINARY):
@@ -56,11 +60,12 @@ def read(source: str | os.PathLike | np.ndarray, *, card_format: str = "ibm80",
                          f"expected one of: {', '.join(ORIENTATIONS)}")
     image = _load(source)
     corners, hidden = locate_card(image, layout)
-    rectified = rectify(image, corners, layout, orientation, hidden)
+    rectified = rectify(image, corners, layout, orientation, hidden, reversed)
     punches, confidence = sample(rectified, layout)
     punches.setflags(write=False)
     confidence.setflags(write=False)
-    card = Card(punches, confidence, encoding, covered_columns(rectified, layout))
+    card = Card(punches, confidence, encoding, covered_columns(rectified, layout),
+                orientation=rectified.orientation)
     if encoding == "auto":
         likeliest, *others = detect(punches, card.uncertain_columns)
         card = replace(card, encoding=likeliest, possible_encodings=tuple(others))

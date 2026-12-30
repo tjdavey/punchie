@@ -18,9 +18,9 @@ _MIN_SUPPORT = 0.75
 def locate_card(image: np.ndarray, card_format: CardFormat):
     """Return the corners of a card, and a list of polygons that are hidden.
 
-    The first edge is a long edge, and is the top edge if the card is turned by
-    no more than 45 degrees. A cut corner is extrapolated to where the uncut
-    corner would be, and so is one that is covered or outside the image.
+    The first edge is the long edge nearest to the top or left of the image. A cut
+    corner is extrapolated to where the uncut corner would be, and so is one that is
+    covered or outside the image.
     """
     scale = min(1.0, _WORKING_SIZE / max(image.shape[:2]))
     small = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
@@ -38,12 +38,19 @@ def locate_card(image: np.ndarray, card_format: CardFormat):
     if best is None or not holes_fit(image, corners, card_format):
         better, hidden = locate_by_holes(image, small, scale, card_format)
         if better is not None:
-            return order_corners(better).astype(np.float32), hidden
+            return _from_top_or_left(better), hidden
     if best is None:
         raise CardNotFoundError("no card outline found; at least three sides of the card "
                                 "must be visible, with some background around them")
     hidden = [(part + 0.5) / scale - 0.5 for part in hidden_parts(small, best, card_format)]
-    return corners.astype(np.float32), hidden
+    return _from_top_or_left(corners), hidden
+
+
+def _from_top_or_left(corners: np.ndarray) -> np.ndarray:
+    """Start with the long edge that is nearest to the top or left of the image."""
+    corners = order_corners(corners)
+    across, down = corners[1] - corners[0]
+    return np.roll(corners, 2 if down > across else 0, axis=0).astype(np.float32)
 
 
 def _masks(image: np.ndarray):

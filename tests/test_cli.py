@@ -24,6 +24,24 @@ def test_text_is_the_default(card_path, capsys):
     assert output.err == ""
 
 
+def test_back_of_a_card_is_read_when_asked(tmp_path, capsys):
+    path = str(tmp_path / "back.png")
+    cv2.imwrite(path, place(*draw(punch("HELLO")))[:, ::-1])
+    assert main([path, "--reversed"]) == 0
+    assert capsys.readouterr().out == "HELLO".ljust(80) + "\n"
+
+
+def test_card_without_a_cut_is_read_without_a_warning(tmp_path, capsys):
+    path = str(tmp_path / "square.png")
+    cv2.imwrite(path, place(*draw(punch("HELLO"), cut=False)))
+    assert main([path]) == 0
+    output = capsys.readouterr()
+    assert output.out == "HELLO".ljust(80) + "\n"
+    assert output.err == ""
+    assert main([path, "--output", "json"]) == 0
+    assert json.loads(capsys.readouterr().out)["orientation"] == 1
+
+
 def test_punches_are_drawn_as_a_grid(card_path, capsys):
     assert main([card_path, "--output", "punches"]) == 0
     lines = capsys.readouterr().out.splitlines()

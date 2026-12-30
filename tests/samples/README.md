@@ -8,8 +8,10 @@ tests/samples/ibm029/fortran_sample_00.jpg
 tests/samples/ibm029/fortran_sample_00.txt
 ```
 
-If a card's corner cut is missing or not at the top left, put its orientation in
-both names: `fortran_sample_00.normal.jpg` and `fortran_sample_00.normal.txt`.
+If a card's corner cut is missing, hidden or not on the top edge, put its orientation,
+`normal` or `rotated` (see the main README), in both names: `fortran_sample_00.normal.jpg` and
+`fortran_sample_00.normal.txt`. If the image shows the back of the card, end the name
+with `.reversed` in the same way.
 
 Put binary cards, which do not hold text, in `binary/`. Their text file holds the
 punches as `punchie --output punches` prints them: 12 lines, from row 12 to row 9,

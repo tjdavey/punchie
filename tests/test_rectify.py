@@ -4,26 +4,25 @@ import pytest
 
 import punchie
 from cards import CREAM, DARK, draw, place, punch
-from punchie.errors import OrientationError
 from punchie.formats import IBM80
 from punchie.locate import locate_card
 from punchie.rectify import rectify
 
 CARD = draw(punch("ORIENT"))
 VIEWS = {
-    "normal": np.s_[:, :],
-    "rotated": np.s_[::-1, ::-1],
-    "flipped": np.s_[:, ::-1],
-    "flipped-rotated": np.s_[::-1, :],
+    ("normal", False): np.s_[:, :],
+    ("rotated", False): np.s_[::-1, ::-1],
+    ("normal", True): np.s_[:, ::-1],
+    ("rotated", True): np.s_[::-1, :],
 }
 
 
-@pytest.mark.parametrize("name", VIEWS)
-def test_automatic_orientation_matches_explicit(name):
-    photo = place(*CARD)[VIEWS[name]].copy()
+@pytest.mark.parametrize("orientation, reversed", VIEWS)
+def test_automatic_orientation_matches_explicit(orientation, reversed):
+    photo = place(*CARD)[VIEWS[orientation, reversed]].copy()
     corners, _ = locate_card(photo, IBM80)
-    automatic = rectify(photo, corners, IBM80)
-    explicit = rectify(photo, corners, IBM80, name)
+    automatic = rectify(photo, corners, IBM80, reversed=reversed)
+    explicit = rectify(photo, corners, IBM80, orientation, reversed=reversed)
     assert np.array_equal(automatic.image, explicit.image)
     assert np.abs(automatic.image[20, 20] - DARK).max() < 5  # the cut is top left
     assert np.abs(automatic.image[-20, -20] - CREAM).max() < 5
@@ -43,12 +42,15 @@ def test_blur_is_measured_at_the_card_edges(blur):
     assert down == pytest.approx(blur, rel=0.25)
 
 
-def test_card_without_a_cut_needs_an_explicit_orientation():
-    photo = place(*draw(punch("SQUARE"), cut=False))
+@pytest.mark.parametrize("cuts", ["none", "top and bottom"])
+def test_card_without_a_clear_cut_is_assumed_to_be_the_right_way_up(cuts):
+    image, mask = draw(punch("SQUARE"), cut=cuts != "none")
+    if cuts != "none":
+        image[-90:, :55], mask[-90:, :55] = image[89::-1, :55], mask[89::-1, :55]
+    photo = place(image, mask)
     corners, _ = locate_card(photo, IBM80)
-    with pytest.raises(OrientationError, match="orientation"):
-        rectify(photo, corners, IBM80)
-    assert rectify(photo, corners, IBM80, "normal").image.shape == (650, 1475, 3)
+    automatic, explicit = (rectify(photo, corners, IBM80, o) for o in ("auto", "normal"))
+    assert np.array_equal(automatic.image, explicit.image)
 
 
 def test_shadow_on_a_corner_is_not_a_corner_cut():

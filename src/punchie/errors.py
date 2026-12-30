@@ -11,7 +11,3 @@ class ImageLoadError(PunchieError):
 
 class CardNotFoundError(PunchieError):
     """No plausible card outline was found in the image."""
-
-
-class OrientationError(PunchieError):
-    """The corner cut could not be identified."""

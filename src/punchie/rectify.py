@@ -2,12 +2,12 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from enum import IntEnum
 
 import cv2
 import numpy as np
 
 from .aperture import find_window
-from .errors import OrientationError
 from .formats import CardFormat
 from .geometry import flatten
 
@@ -18,30 +18,45 @@ _TOO_DARK = 0.2  # a background darker than this, relative to the card, has no c
 _MIN_CUT = 0.45  # how much of a cut corner must show background; print may fill 0.42
 _SAME_HUE = 0.15  # radians between two colours
 
-ORIENTATIONS = ("auto", "normal", "rotated", "flipped", "flipped-rotated")
+ORIENTATIONS = ("auto", "normal", "rotated")
 
-# Whether to reverse (rows, columns) to return a card to normal.
-_REVERSALS = {
-    "normal": (False, False),
-    "rotated": (True, True),
-    "flipped": (False, True),
-    "flipped-rotated": (True, False),
-}
+
+class Orientation(IntEnum):
+    """How a card lies in an image, as the EXIF orientation tag.
+
+    Each name is what turns the image upright, with angles clockwise. The mirrored ones,
+    2, 4, 5 and 7, show the back of the card.
+    """
+
+    NORMAL = 1
+    MIRROR_HORIZONTAL = 2
+    ROTATE_180 = 3
+    MIRROR_VERTICAL = 4
+    TRANSPOSE = 5
+    ROTATE_90 = 6
+    TRANSVERSE = 7
+    ROTATE_270 = 8
 
 
 @dataclass(frozen=True)
 class RectifiedCard:
-    image: np.ndarray  # (h, w, 3) float32, card area only
+    image: np.ndarray  # (h, w, 3) float32, card area only, the right way up
     surface: np.ndarray  # (h, w, 3) float32, local colour of the unpunched card
     ratio: np.ndarray  # (3,) background colour divided by card colour
+    orientation: Orientation = Orientation.NORMAL  # before it was turned
     window: tuple[int, int, int, int] | None = None  # film: left, top, right, bottom
     blur: tuple[float, float] = (0.0, 0.0)  # sigma across and down, in pixels
     hidden: np.ndarray | None = None  # (h, w) bool, covered or outside the picture
 
 
 def rectify(image: np.ndarray, corners: np.ndarray, card_format: CardFormat,
-            orientation: str = "auto", hidden: Sequence[np.ndarray] = ()) -> RectifiedCard:
-    """Flatten a card. `hidden` is the parts of it that cannot be seen, as polygons in the image."""
+            orientation: str = "auto", hidden: Sequence[np.ndarray] = (),
+            reversed: bool = False) -> RectifiedCard:
+    """Flatten a card and turn it the right way up.
+
+    `hidden` is the parts of it that cannot be seen, as polygons in the image. `reversed`
+    says that the image shows the back.
+    """
     width = round(card_format.width * PIXELS_PER_INCH)
     height = round(card_format.height * PIXELS_PER_INCH)
 
@@ -72,11 +87,12 @@ def rectify(image: np.ndarray, corners: np.ndarray, card_format: CardFormat,
     blur = _edge_blur(canvas, surface, ratio)
 
     card = card.astype(np.float32)
+    upside_down = orientation == "rotated"
     if orientation == "auto":
-        orientation = _detect_orientation(card, surface, ratio, card_format)
-    reverse_rows, reverse_columns = _REVERSALS[orientation]
-    step = (slice(None, None, -1 if reverse_rows else 1),
-            slice(None, None, -1 if reverse_columns else 1))
+        upside_down = _is_upside_down(card, surface, ratio, card_format)
+    reverse_rows, reverse_columns = upside_down, upside_down != reversed
+    found = _orientation(corners, upside_down, reversed)
+    step = _turn(reverse_rows, reverse_columns)
     if window:
         left, top, right, bottom = window
         if reverse_columns:
@@ -84,7 +100,7 @@ def rectify(image: np.ndarray, corners: np.ndarray, card_format: CardFormat,
         if reverse_rows:
             top, bottom = height - bottom, height - top
         window = left, top, right, bottom
-    return RectifiedCard(card[step].copy(), surface[step].copy(), ratio, window, blur,
+    return RectifiedCard(card[step].copy(), surface[step].copy(), ratio, found, window, blur,
                          None if missing is None else missing[step].copy())
 
 
@@ -158,8 +174,12 @@ def holeness(image: np.ndarray, surface: np.ndarray, ratio: np.ndarray) -> np.nd
     return np.einsum("...i,...i", image - surface, difference) / squared
 
 
-def _detect_orientation(card: np.ndarray, surface: np.ndarray, ratio: np.ndarray,
-                        card_format: CardFormat) -> str:
+def _is_upside_down(card: np.ndarray, surface: np.ndarray, ratio: np.ndarray,
+                    card_format: CardFormat) -> bool:
+    """Return whether the corner cut, which belongs at either end of the top edge, is below.
+
+    If there is no cut, or there seem to be cuts both above and below, assume it is not.
+    """
     card = cv2.blur(card, (5, 5))  # noise would blur the difference between light and dark
     level = holeness(card, surface, ratio)
     relative = card / surface
@@ -168,18 +188,26 @@ def _detect_orientation(card: np.ndarray, surface: np.ndarray, ratio: np.ndarray
     ys, xs = np.mgrid[0:int(cut_h), 0:int(cut_w)]
     # The middle of the cut triangle, clear of its three edges.
     triangle = (xs / cut_w + ys / cut_h < 0.75) & (xs >= 4) & (ys >= 4)
-    found = []
-    for name, (reverse_rows, reverse_columns) in _REVERSALS.items():
-        turn = (slice(None, None, -1 if reverse_rows else 1),
-                slice(None, None, -1 if reverse_columns else 1))
+
+    def is_cut(turn):
         dark = triangle & (level[turn][:int(cut_h), :int(cut_w)] > 0.5)
-        if dark.sum() > _MIN_CUT * triangle.sum() and not _is_shaded_card(
-                np.median(relative[turn][:int(cut_h), :int(cut_w)][dark], axis=0), ratio):
-            found.append(name)
-    if len(found) != 1:
-        raise OrientationError(
-            f"expected one cut corner but found {len(found)}; pass orientation explicitly")
-    return found[0]
+        return dark.sum() > _MIN_CUT * triangle.sum() and not _is_shaded_card(
+            np.median(relative[turn][:int(cut_h), :int(cut_w)][dark], axis=0), ratio)
+
+    above, below = (any(is_cut(_turn(upside_down, mirrored)) for mirrored in (False, True))
+                    for upside_down in (False, True))
+    return below and not above
+
+
+def _orientation(corners: np.ndarray, upside_down: bool, reversed: bool) -> Orientation:
+    across, down = corners[1] - corners[0]
+    quarter_turns = round(np.arctan2(down, across) / (np.pi / 2)) + 2 * upside_down  # clockwise
+    return Orientation(((2, 7, 4, 5) if reversed else (1, 8, 3, 6))[quarter_turns % 4])
+
+
+def _turn(reverse_rows: bool, reverse_columns: bool) -> tuple[slice, slice]:
+    return (slice(None, None, -1 if reverse_rows else 1),
+            slice(None, None, -1 if reverse_columns else 1))
 
 
 def _is_shaded_card(colour: np.ndarray, ratio: np.ndarray) -> bool:

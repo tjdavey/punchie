@@ -57,7 +57,7 @@ def test_window_showing_a_light_background_is_found():
 
 def test_mirrored_card_reports_the_same_columns():
     photo = place(*aperture_card(punch(TEXT)))[:, ::-1].copy()
-    assert punchie.read(photo).aperture_columns == COVERED
+    assert punchie.read(photo, reversed=True).aperture_columns == COVERED
 
 
 def test_punches_above_and_below_the_window_are_kept():

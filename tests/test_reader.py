@@ -28,6 +28,17 @@ def photo(punches=SPARSE, background=BACKGROUNDS["dark"], cut=True, **options):
     return place(*draw(punches, background=background, cut=cut), background=background, **options)
 
 
+def tagged_jpeg(image, orientation):
+    """Return a JPEG file with an EXIF orientation."""
+    ok, data = cv2.imencode(".jpg", image)
+    assert ok
+    tiff = (b"MM\0*\0\0\0\x08" + b"\0\x01" + b"\x01\x12\0\x03\0\0\0\x01\0"
+            + bytes([orientation]) + b"\0\0" + b"\0\0\0\0")
+    body = b"Exif\0\0" + tiff
+    segment = b"\xff\xe1" + (len(body) + 2).to_bytes(2, "big") + body
+    return data.tobytes()[:2] + segment + data.tobytes()[2:]
+
+
 def wrong_columns(card, punches):
     return set(np.flatnonzero((card.punches != punches).any(axis=0)))
 
@@ -48,7 +59,7 @@ def test_errors_are_never_silent(punches, background, distortion):
     image = photo(punches, BACKGROUNDS[background], **DISTORTIONS[distortion])
     try:
         card = punchie.read(image)
-    except (punchie.CardNotFoundError, punchie.OrientationError):
+    except punchie.CardNotFoundError:
         assert background in ("pale", "cream")  # refusing is only fair at low contrast
         return
     assert wrong_columns(card, punches) <= set(card.uncertain_columns)
@@ -83,9 +94,61 @@ def test_unknown_pattern_keeps_its_punches_and_confidence():
 
 def test_explicit_orientation_reads_a_card_without_a_cut():
     image = photo(cut=False)[::-1, ::-1].copy()
-    with pytest.raises(punchie.OrientationError):
-        punchie.read(image)
     assert punchie.read(image, orientation="rotated").text == TEXT
+
+
+@pytest.mark.parametrize("reversed", [False, True])
+@pytest.mark.parametrize("lean", [-30, -1, 0, 1, 30])
+@pytest.mark.parametrize("top, turn, orientation", [
+    ("top", 0, "normal"), ("left", 270, "normal"),
+    ("bottom", 180, "rotated"), ("right", 90, "rotated")])
+def test_orientation_is_the_side_of_the_image_that_the_top_is_nearest(
+        top, turn, orientation, lean, reversed):
+    image = photo(SPARSE[:, ::-1] if reversed else SPARSE, cut=False, size=(1900, 1900),
+                  angle=turn + lean)  # clockwise
+    card = punchie.read(image, orientation=orientation, reversed=reversed)
+    assert np.array_equal(card.punches, SPARSE)
+
+
+def test_card_without_a_cut_is_assumed_to_be_the_right_way_up():
+    card = punchie.read(photo(cut=False))
+    assert card.text == TEXT
+    assert card.orientation == punchie.Orientation.NORMAL
+
+
+@pytest.mark.parametrize("name, exif, turns", [
+    ("NORMAL", 1, 0), ("ROTATE_270", 8, 1), ("ROTATE_180", 3, 2), ("ROTATE_90", 6, 3),
+    ("MIRROR_HORIZONTAL", 2, 0), ("TRANSVERSE", 7, 1), ("MIRROR_VERTICAL", 4, 2),
+    ("TRANSPOSE", 5, 3)])
+def test_orientation_is_reported_as_in_exif(name, exif, turns, tmp_path):
+    reversed = exif in (2, 4, 5, 7)
+    image = photo(angle=8)
+    image = np.rot90(image[:, ::-1] if reversed else image, -turns).copy()  # clockwise
+    card = punchie.read(image, reversed=reversed)
+    assert card.text == TEXT
+    assert card.orientation is punchie.Orientation[name]
+    assert card.orientation == exif
+    # Tagged with that number, the image is turned upright by any EXIF reader.
+    path = tmp_path / "tagged.jpg"
+    path.write_bytes(tagged_jpeg(image, exif))
+    upright = punchie.read(path, orientation="normal")
+    assert upright.text == TEXT
+    assert upright.orientation == 1
+
+
+@pytest.mark.parametrize("rotated", [False, True])
+def test_cut_at_the_top_right_does_not_mean_the_back(rotated):
+    image = photo(SPARSE[:, ::-1])[:, ::-1]  # moves only the cut
+    image = image[::-1, ::-1] if rotated else image
+    assert punchie.read(image.copy()).text == TEXT
+
+
+@pytest.mark.parametrize("rotated", [False, True])
+def test_back_of_a_card_is_read_only_when_asked(rotated):
+    image = photo()[:, ::-1]
+    image = (image[::-1, ::-1] if rotated else image).copy()
+    assert np.array_equal(punchie.read(image).punches, SPARSE[:, ::-1])
+    assert punchie.read(image, reversed=True).text == TEXT
 
 
 def test_greyscale_arrays_and_paths_are_accepted(tmp_path):
@@ -95,19 +158,6 @@ def test_greyscale_arrays_and_paths_are_accepted(tmp_path):
     cv2.imwrite(str(path), image)
     assert punchie.read(path).text == TEXT
     assert punchie.read(str(path)).text == TEXT
-
-
-def test_exif_rotation_is_applied(tmp_path):
-    # Orientation 3 says the stored image is upside down. An explicit
-    # orientation would then give the wrong text if EXIF were ignored.
-    ok, data = cv2.imencode(".jpg", photo()[::-1, ::-1])
-    assert ok
-    tiff = b"MM\0*\0\0\0\x08" + b"\0\x01" + b"\x01\x12\0\x03\0\0\0\x01\0\x03\0\0" + b"\0\0\0\0"
-    body = b"Exif\0\0" + tiff
-    segment = b"\xff\xe1" + (len(body) + 2).to_bytes(2, "big") + body
-    path = tmp_path / "turned.jpg"
-    path.write_bytes(data.tobytes()[:2] + segment + data.tobytes()[2:])
-    assert punchie.read(path, orientation="normal").text == TEXT
 
 
 @pytest.mark.parametrize("margin", [0, 8])

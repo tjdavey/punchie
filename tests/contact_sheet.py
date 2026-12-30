@@ -24,10 +24,11 @@ LEGEND = [("punch matches", GREEN), ("punch missed", RED), ("extra punch", BLUE)
           ("punch not checked", GREY), ("uncertain column", YELLOW), ("wrong column", RED)]
 
 
-def draw_tile(path, orientation, title, result, passed, *, card=None, expected=None,
+def draw_tile(path, view, title, result, passed, *, card=None, expected=None,
               unchecked=(), wrong=()):
     """Return a tile. `expected` holds the true punches, or None if they are unknown.
 
+    `view` is the options that say how the card lies in the image.
     `card` is None if the image could not be read. Columns count from 0.
     """
     tile = np.full((HEIGHT, WIDTH, 3), BACKGROUND, np.uint8)
@@ -42,7 +43,7 @@ def draw_tile(path, orientation, title, result, passed, *, card=None, expected=N
     photo = _photo(image, corners, hidden)
     tile[TOP:TOP + photo.shape[0], 10:10 + photo.shape[1]] = photo
     if card is not None:
-        flat = rectify(image, corners, IBM80, orientation, hidden)
+        flat = rectify(image, corners, IBM80, hidden=hidden, **view)
         drawn = _punches(flat, card, expected, set(unchecked), set(wrong))
         tile[TOP:TOP + drawn.shape[0], PHOTO[0] + 20:PHOTO[0] + 20 + drawn.shape[1]] = drawn
     return tile
