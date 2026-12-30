@@ -9,6 +9,7 @@ from collections.abc import Iterable
 import numpy as np
 
 UNKNOWN = "\ufffd"
+BINARY = "binary"  # stands in for an encoding on a card that does not hold text
 
 _ROW_BITS = {"12": 1 << 11, "11": 1 << 10, "0": 1 << 9}
 _ROW_BITS.update({str(n): 1 << (9 - n) for n in range(1, 10)})
@@ -173,7 +174,10 @@ _UNUSUAL = {
 }
 _SENSELESS = 4
 _MAX_UNUSUAL = 3  # a card may show a whole character set, unusual symbols and all
-_NOT_TEXT = 3  # different senseless characters that mean the card may not hold text at all
+# A card is binary if, in every encoding, at least this many different patterns and
+# this share of the punched columns are senseless.
+_BINARY_PATTERNS = 3
+_BINARY_SHARE = 0.25
 _DOUBT = 2.5  # encodings closer than this to the best are possible too
 
 
@@ -181,10 +185,16 @@ def detect(punches: np.ndarray, uncertain: Iterable[int] = ()) -> tuple[str, ...
     """Return the likeliest encoding, then any others that fit about as well.
 
     Uncertain columns are ignored. Of encodings that read the rest as the same text,
-    only the commonest is returned.
+    only the commonest is returned. For a card that makes no sense in any encoding,
+    return only BINARY.
     """
     clear = np.delete(np.asarray(punches, dtype=bool), list(uncertain), axis=1)
+    clear = clear[:, clear.any(axis=0)]
     different = np.unique(clear, axis=1)
+    if all(_senseless(decode(different, name)) >= _BINARY_PATTERNS
+           and _senseless(decode(clear, name)) >= _BINARY_SHARE * clear.shape[1]
+           for name in _TABLES):
+        return (BINARY,)
     misfits = {}
     for name in sorted(_TABLES, key=_RARITY.get):
         text = decode(clear, name)
@@ -196,11 +206,12 @@ def detect(punches: np.ndarray, uncertain: Iterable[int] = ()) -> tuple[str, ...
 
 def _misfit(text: str, characters: str) -> float:
     """Judge a text, given also the character for each different pattern in it."""
-    senseless = sum(c not in _UNUSUAL and not (c.isascii() and c.isalnum()) for c in characters)
-    if senseless >= _NOT_TEXT:
-        return _NOT_TEXT * _SENSELESS
-    unusual = sum(_UNUSUAL.get(c, 0) for c in characters)
-    return senseless * _SENSELESS + min(unusual, _MAX_UNUSUAL) + _brackets(text)
+    unusual = min(sum(_UNUSUAL.get(c, 0) for c in characters), _MAX_UNUSUAL)
+    return _senseless(characters) * _SENSELESS + unusual + _brackets(text)
+
+
+def _senseless(text: str) -> int:
+    return sum(c not in _UNUSUAL and not (c.isascii() and c.isalnum()) for c in text)
 
 
 def _brackets(text: str) -> int:

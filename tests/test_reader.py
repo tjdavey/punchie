@@ -160,3 +160,19 @@ def test_other_possible_encodings_are_reported():
     card = punchie.read(photo(punch("SMITH + SONS", "ibm026")))
     assert card.encoding == "ibm029"
     assert "ibm026" in card.possible_encodings
+
+
+def test_binary_card_has_punches_but_no_text():
+    punches = np.random.default_rng(0).random((12, 80)) < 0.3
+    card = punchie.read(photo(punches))
+    assert np.array_equal(card.punches, punches)
+    assert card.encoding == "binary"
+    assert card.possible_encodings == ()
+    assert card.text is None
+    assert len(card.decode("ibm029")) == 80
+
+
+def test_encoding_can_be_forced_either_way():
+    punches = np.random.default_rng(0).random((12, 80)) < 0.3
+    assert len(punchie.read(photo(punches), encoding="ibm029").text) == 80
+    assert punchie.read(photo(punch("HELLO")), encoding="binary").text is None

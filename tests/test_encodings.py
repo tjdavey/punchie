@@ -168,7 +168,20 @@ def test_uncertain_columns_are_not_evidence():
     assert detect(punches, symbols) == ("ibm029",)
 
 
-def test_binary_card_is_not_taken_for_ebcdic():
+def test_binary_card_has_no_encoding():
     # EBCDIC defines 256 patterns, so it has a character for many of these.
     punches = np.random.default_rng(0).random((12, 80)) < 0.3
+    assert detect(punches) == ("binary",)
+
+
+def test_a_few_odd_columns_do_not_make_a_card_binary():
+    punches = punch("NAME AND ADDRESS OF CUSTOMER")
+    punches[[3, 4, 5, 6], [40, 41, 42, 43]] = True
+    punches[7:, 40:44] = True
+    assert detect(punches)[0] != "binary"
+
+
+def test_card_with_one_odd_column_is_not_binary():
+    punches = punch("")
+    punches[9:, 0] = True  # 7-8-9, which ends a record on CDC computers
     assert detect(punches)[0] == "ibm029"

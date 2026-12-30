@@ -11,6 +11,10 @@ tests/samples/ibm029/fortran_sample_00.txt
 If a card's corner cut is missing or not at the top left, put its orientation in
 both names: `fortran_sample_00.normal.jpg` and `fortran_sample_00.normal.txt`.
 
+Put binary cards, which do not hold text, in `binary/`. Their text file holds the
+punches as `punchie --output punches` prints them: 12 lines, from row 12 to row 9,
+each with a two-character label, a space and 80 columns of `O` or `.`.
+
 Name files by the kind of card and a number, such as `payroll_sample_01`.
 
 ## Many photos of one card
@@ -78,6 +82,9 @@ These were reduced to at most 2,400 pixels wide, with transparent areas made bla
 
 | Sample | Archive card |
 |---|---|
+| `binary/general_purpose_sample_00` | 00206-b |
+| `binary/ibm704_sample_00` | 00257-b |
+| `binary/scope_sample_00` | 00026-a |
 | `ibm026/basic_sample_00` | 00253 |
 | `ibm026/fortran_sample_00` | 00096 |
 | `ibm026/job_control_sample_00` | 00006 (punched) |

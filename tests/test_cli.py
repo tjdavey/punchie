@@ -3,6 +3,7 @@ import subprocess
 import sys
 
 import cv2
+import numpy as np
 import pytest
 
 from cards import draw, place, punch
@@ -88,3 +89,18 @@ def test_doubt_about_the_encoding_is_reported(tmp_path, capsys):
     output = capsys.readouterr()
     assert output.out.rstrip() == "SMITH + SONS"
     assert output.err == ""
+
+
+def test_binary_card_is_shown_as_punches(tmp_path, capsys):
+    path = str(tmp_path / "card.png")
+    cv2.imwrite(path, place(*draw(np.random.default_rng(0).random((12, 80)) < 0.3)))
+    assert main([path, "--output", "punches"]) == 0
+    grid = capsys.readouterr().out
+    assert main([path]) == 0
+    output = capsys.readouterr()
+    assert output.out == grid
+    assert "binary card" in output.err
+    assert main([path, "--output", "json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["encoding"] == "binary"
+    assert result["text"] is None

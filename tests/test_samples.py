@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import cv2
+import numpy as np
 import pytest
 
 import punchie
@@ -44,12 +45,19 @@ def orientation_of(path):
     return ending if ending in ORIENTATIONS else "auto"
 
 
+def punches_in(grid):
+    """Return the punches in a grid as printed by `punchie --output punches`."""
+    return np.array([[hole == "O" for hole in line[3:]] for line in grid.splitlines()])
+
+
 def wrong_columns(punches, text, encoding, uncertain=()):
     """Return the columns that differ from a transcription.
 
     U+FFFD in the text stands for any pattern that the encoding does not define.
     COVERED stands for a column that nobody could read, which must be uncertain.
     """
+    if encoding == "binary":
+        return set(np.flatnonzero((punches != punches_in(text)).any(axis=0)))
     covered = {i for i, character in enumerate(text) if character == COVERED}
     text = text.replace(COVERED, " ")
     text = text.ljust(80)
@@ -93,6 +101,15 @@ def test_replacement_character_means_a_pattern_outside_the_encoding():
     assert wrong_columns(punches, "A\ufffd", "ibm026") == set()
     assert wrong_columns(punches, "A7", "ibm026") == {1}
     assert wrong_columns(punch("AB", "ibm026"), "A\ufffd", "ibm026") == {1}
+
+
+def test_binary_transcription_is_a_grid_of_punches():
+    grid = "\n".join(f"{label:>2} " + "O.".ljust(80, ".") for label in range(12))
+    punches = np.zeros((12, 80), bool)
+    punches[:, 0] = True
+    assert wrong_columns(punches, grid, "binary") == set()
+    punches[4, 7] = True
+    assert wrong_columns(punches, grid, "binary") == {7}
 
 
 def test_covered_columns_need_only_be_uncertain():
@@ -152,7 +169,10 @@ def test_real_card_is_read(path, record_property, capsys, save_tile):
             save_tile(name, draw_tile(path, orientation, name, f"NOT READ: {error}", False))
         raise
     uncertain = set(card.uncertain_columns)
-    decoded = card.decode(encoding)
+    if encoding == "binary":
+        assert card.encoding == "binary"
+        assert card.text is None
+    decoded = card.decode(encoding) or ""
     transcription = transcription_of(path, SAMPLES)
     if not transcription.exists():
         with capsys.disabled():
@@ -172,14 +192,19 @@ def test_real_card_is_read(path, record_property, capsys, save_tile):
         known = "".join(" " if c in (COVERED, UNKNOWN) else c for c in text)
         save_tile(name, draw_tile(
             path, orientation, name, result, not wrong, card=card, wrong=wrong,
-            expected=punch(known, encoding),
+            expected=punches_in(text) if encoding == "binary" else punch(known, encoding),
             unchecked=[i for i, c in enumerate(text) if c in (COVERED, UNKNOWN)]))
     with capsys.disabled():  # show the comparison even when the test passes
         print(f"\n\n{path.relative_to(SAMPLES)} ({encoding}): {80 - len(wrong)}/80 columns correct, "
               f"{len(uncertain)} uncertain, {len(silent)} wrong without warning")
+        if encoding == "binary":
+            text = decoded = ""  # there is no text to compare, so show only the marks
         print(comparison(text, decoded, wrong, uncertain, card.aperture_columns))
         print("          ! wrong   x wrong but flagged   ? correct but flagged   # film")
     assert not wrong, f"wrong card columns: {sorted(column + 1 for column in wrong)}"
+
+    if encoding == "binary":
+        return
 
     def certain(name):
         return [c for i, c in enumerate(card.decode(name)) if i not in uncertain]

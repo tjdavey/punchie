@@ -6,7 +6,7 @@ Read IBM 80-column punched cards from scans and photos.
 import punchie
 
 card = punchie.read("card.jpg")
-card.text                       # 80 characters
+card.text                       # 80 characters, or None for a binary card
 card.encoding                   # the detected encoding, such as "ibm029"
 card.possible_encodings         # others that fit too but give different text, or ()
 card.punches                    # (12, 80) bool array, row 12 first
@@ -38,6 +38,11 @@ Any others that fit about as well are listed in `possible_encodings`, and the
 command line prints a warning. If you know the encoding, pass `encoding` (or
 `--encoding`), as a few symbols are often not enough to tell. The choices are in
 `punchie.encodings.available()`.
+
+A binary card, such as part of a compiled program, does not hold text. If many of
+the punches make no sense in any encoding, `encoding` is `"binary"` and `text` is
+`None`, and the command line prints the punches instead. Pass an encoding to
+decode such a card anyway, or `binary` to treat any card this way.
 
 ## Aperture cards
 

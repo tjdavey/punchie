@@ -10,6 +10,7 @@ from .errors import PunchieError
 from .reader import Card, read
 from .rectify import ORIENTATIONS
 
+_ENCODINGS = ("auto", *encodings.available(), encodings.BINARY)
 _ROW_LABELS = ("12", "11", *"0123456789")
 
 
@@ -19,9 +20,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         prog="punchie", description="Read IBM 80-column punched cards from images.")
     parser.add_argument("images", nargs="+", metavar="IMAGE", help="image of a single card")
     parser.add_argument("-e", "--encoding", default="auto",
-                        choices=("auto", *encodings.available()),
+                        choices=_ENCODINGS,
                         metavar="NAME", help="character encoding (default: %(default)s); one of: "
-                        "auto, " + ", ".join(encodings.available()))
+                        + ", ".join(_ENCODINGS))
     parser.add_argument("-r", "--orientation", default="auto", choices=ORIENTATIONS,
                         help="how the card lies in the image (default: %(default)s)")
     parser.add_argument("-o", "--output", default="text", choices=("text", "punches", "json"),
@@ -39,7 +40,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.output == "json":
             print(_json(path, card))
             continue
-        print(_printable(card.text) if args.output == "text" else _grid(card))
+        as_text = args.output == "text" and card.text is not None
+        print(_printable(card.text) if as_text else _grid(card))
+        if args.output == "text" and not as_text:
+            print(f"punchie: {path}: binary card, so showing its punches", file=sys.stderr)
         if card.possible_encodings and args.output == "text":
             print(f"punchie: {path}: read as {card.encoding}, but could be "
                   f"{' or '.join(card.possible_encodings)}", file=sys.stderr)
