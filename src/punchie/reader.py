@@ -1,13 +1,13 @@
 """Read a punched card from an image."""
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import cv2
 import numpy as np
 
-from .encodings import decode, get_table
+from .encodings import decode, detect, get_table
 from .errors import ImageLoadError
 from .formats import get_format
 from .locate import locate_card
@@ -23,6 +23,7 @@ class Card:
     confidence: np.ndarray  # (columns,) float, read-only
     encoding: str
     aperture_columns: tuple[int, ...] = ()  # covered by an aperture card's microfilm
+    possible_encodings: tuple[str, ...] = ()  # others that fit, but give different text
 
     @property
     def text(self) -> str:
@@ -39,10 +40,14 @@ class Card:
 
 
 def read(source: str | os.PathLike | np.ndarray, *, card_format: str = "ibm80",
-         encoding: str = "ibm029", orientation: str = "auto") -> Card:
-    """Read one card from a path, or from a greyscale or BGR uint8 array."""
+         encoding: str = "auto", orientation: str = "auto") -> Card:
+    """Read one card from a path, or from a greyscale or BGR uint8 array.
+
+    By default, the encoding is the likeliest for the symbols on the card.
+    """
     layout = get_format(card_format)
-    get_table(encoding)
+    if encoding != "auto":
+        get_table(encoding)  # check the name before doing any work
     if orientation not in ORIENTATIONS:
         raise ValueError(f"unknown orientation {orientation!r}; "
                          f"expected one of: {', '.join(ORIENTATIONS)}")
@@ -52,7 +57,11 @@ def read(source: str | os.PathLike | np.ndarray, *, card_format: str = "ibm80",
     punches, confidence = sample(rectified, layout)
     punches.setflags(write=False)
     confidence.setflags(write=False)
-    return Card(punches, confidence, encoding, covered_columns(rectified, layout))
+    card = Card(punches, confidence, encoding, covered_columns(rectified, layout))
+    if encoding == "auto":
+        likeliest, *others = detect(punches, card.uncertain_columns)
+        card = replace(card, encoding=likeliest, possible_encodings=tuple(others))
+    return card
 
 
 def _load(source: str | os.PathLike | np.ndarray) -> np.ndarray:

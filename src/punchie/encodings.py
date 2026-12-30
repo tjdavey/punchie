@@ -4,6 +4,8 @@ A column is a 12-bit integer. Row 12 is bit 11, row 11 is bit 10, row 0 is
 bit 9, and rows 1 to 9 are bits 8 to 0.
 """
 
+from collections.abc import Iterable
+
 import numpy as np
 
 UNKNOWN = "\ufffd"
@@ -155,3 +157,55 @@ def decode(punches: np.ndarray, encoding: str = "ibm029") -> str:
         raise ValueError(f"punches must have shape (12, n), not {punches.shape}")
     weights = 1 << np.arange(11, -1, -1)
     return "".join(table.get(int(value), UNKNOWN) for value in weights @ punches)
+
+
+# The rest of this file guesses which encoding a card was punched in. A misfit is
+# roughly how unlikely a reading is, so lower is better.
+
+# How rare each encoding is, to choose between readings that make equal sense.
+_RARITY = {"ibm029": 0, "ibm026": 1, "ibm026-commercial": 1.5, "ebcdic": 1.5, "ascii": 2,
+           "ibm1401": 3, "ibm7040-report": 4, "ibm7040-program": 4}
+# How unusual each symbol is on a card. Any that is not listed makes no sense in text.
+_UNUSUAL = {
+    **dict.fromkeys(" .,-/()=+*$'&", 0),
+    **dict.fromkeys('#%":;?!_{}', 1),
+    **dict.fromkeys("@<>[]|¬¢\\^`~⌑", 2),
+}
+_SENSELESS = 4
+_MAX_UNUSUAL = 8  # a card may well show a whole character set
+_NOT_TEXT = 3  # different senseless characters that mean the card may not hold text at all
+_DOUBT = 2.5  # encodings closer than this to the best are possible too
+
+
+def detect(punches: np.ndarray, uncertain: Iterable[int] = ()) -> tuple[str, ...]:
+    """Return the likeliest encoding, then any others that fit about as well.
+
+    Uncertain columns are ignored. Of encodings that read the rest as the same text,
+    only the commonest is returned.
+    """
+    clear = np.delete(np.asarray(punches, dtype=bool), list(uncertain), axis=1)
+    different = np.unique(clear, axis=1)
+    misfits = {}
+    for name in sorted(_TABLES, key=_RARITY.get):
+        text = decode(clear, name)
+        if text not in misfits:
+            misfits[text] = _RARITY[name] + _misfit(text, decode(different, name)), name
+    ranked = sorted(misfits.values(), key=lambda entry: entry[0])
+    return tuple(name for misfit, name in ranked if misfit < ranked[0][0] + _DOUBT)
+
+
+def _misfit(text: str, characters: str) -> float:
+    """Judge a text, given also the character for each different pattern in it."""
+    senseless = sum(c not in _UNUSUAL and not (c.isascii() and c.isalnum()) for c in characters)
+    if senseless >= _NOT_TEXT:
+        return _NOT_TEXT * _SENSELESS
+    unusual = sum(_UNUSUAL.get(c, 0) for c in characters)
+    return senseless * _SENSELESS + min(unusual, _MAX_UNUSUAL) + _brackets(text)
+
+
+def _brackets(text: str) -> int:
+    """Return -1 if the text has brackets that pair up, or 2 if they do not."""
+    if "(" not in text and ")" not in text:
+        return 0
+    depths = np.cumsum([(c == "(") - (c == ")") for c in text])
+    return -1 if depths.min() >= 0 and depths[-1] == 0 else 2

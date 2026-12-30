@@ -62,6 +62,7 @@ def test_moderate_distortion_is_read_perfectly(distortion):
 
 def test_result_can_be_decoded_again_and_is_read_only():
     card = punchie.read(photo(punch("X = (A + B)", "ibm026")), encoding="ibm026")
+    assert card.possible_encodings == ()
     assert card.text == "X = (A + B)".ljust(80)
     assert card.decode("ibm029") == "X # %A & B<".ljust(80)
     assert card.confidence.shape == (80,)
@@ -146,3 +147,16 @@ def test_bad_options_are_rejected(options):
 def test_bad_arrays_are_rejected(array):
     with pytest.raises(ValueError):
         punchie.read(array)
+
+
+def test_encoding_is_detected_by_default():
+    card = punchie.read(photo(punch("X = (A + B)", "ibm026")))
+    assert card.encoding == "ibm026"
+    assert card.possible_encodings == ()
+    assert card.text.rstrip() == "X = (A + B)"
+
+
+def test_other_possible_encodings_are_reported():
+    card = punchie.read(photo(punch("SMITH + SONS", "ibm026")))
+    assert card.encoding == "ibm029"
+    assert "ibm026" in card.possible_encodings

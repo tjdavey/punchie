@@ -1,8 +1,9 @@
 import numpy as np
 import pytest
 
+from cards import punch
 from punchie import encodings
-from punchie.encodings import UNKNOWN, decode, get_table, pattern
+from punchie.encodings import UNKNOWN, decode, detect, get_table, pattern
 
 ALPHANUMERIC = {
     **{digit: digit for digit in "0123456789"},
@@ -111,3 +112,58 @@ def test_bad_arguments_are_rejected():
         decode(column("1"), "nonsense")
     with pytest.raises(ValueError, match="shape"):
         decode(np.zeros((80, 12), bool))
+
+
+@pytest.mark.parametrize("text, written, expected", [
+    ("      IF (R1.NE.0.) X = Y + 2", "ibm029", ("ibm029",)),
+    ("//STEP1 EXEC PROC=FORT,PARM='LIST,MAP'", "ibm029", ("ibm029",)),
+    ("      X = (A + B) * C", "ibm026", ("ibm026",)),
+    ("      CALL SUB(A,B)", "ibm026", ("ibm026",)),
+])
+def test_encoding_is_detected_from_the_symbols(text, written, expected):
+    assert detect(punch(text, written)) == expected
+
+
+def test_card_with_every_029_symbol_is_read_as_029():
+    assert detect(punch(".<(+|$*);,%_>?:#@'=\""))[0] == "ibm029"
+
+
+def test_signed_zero_is_read_as_ebcdic():
+    assert detect(punch("BALANCE 0012}", "ebcdic"))[0] == "ebcdic"
+
+
+@pytest.mark.parametrize("text", ["", "HELLO WORLD 123", "A-B/C, D.E $5 *"])
+def test_text_that_every_encoding_shares_is_not_ambiguous(text):
+    assert detect(punch(text)) == ("ibm029",)
+
+
+@pytest.mark.parametrize("text, written", [
+    ("SMITH + SONS", "ibm026"),
+    ("TOTAL = 5", "ibm026"),
+    ("PART #12 ⌑", "ibm026-commercial"),
+    ("      X = (A) * B", "ibm1401"),
+])
+def test_other_encodings_that_fit_are_listed(text, written):
+    punches = punch(text, written)
+    found = detect(punches)
+    assert found[0] == "ibm029"
+    assert decode(punches, written) in [decode(punches, name) for name in found[1:]]
+
+
+def test_listed_encodings_all_give_different_text():
+    punches = punch("SMITH & SONS #1")
+    texts = [decode(punches, name) for name in detect(punches)]
+    assert len(texts) > 1
+    assert len(set(texts)) == len(texts)
+
+
+def test_uncertain_columns_are_not_evidence():
+    punches = punch("X = (A + B)", "ibm026")
+    symbols = [2, 4, 7, 10]
+    assert detect(punches, symbols) == ("ibm029",)
+
+
+def test_binary_card_is_not_taken_for_ebcdic():
+    # EBCDIC defines 256 patterns, so it has a character for many of these.
+    punches = np.random.default_rng(0).random((12, 80)) < 0.3
+    assert detect(punches)[0] == "ibm029"

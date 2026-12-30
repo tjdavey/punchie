@@ -18,9 +18,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="punchie", description="Read IBM 80-column punched cards from images.")
     parser.add_argument("images", nargs="+", metavar="IMAGE", help="image of a single card")
-    parser.add_argument("-e", "--encoding", default="ibm029", choices=encodings.available(),
+    parser.add_argument("-e", "--encoding", default="auto",
+                        choices=("auto", *encodings.available()),
                         metavar="NAME", help="character encoding (default: %(default)s); one of: "
-                        + ", ".join(encodings.available()))
+                        "auto, " + ", ".join(encodings.available()))
     parser.add_argument("-r", "--orientation", default="auto", choices=ORIENTATIONS,
                         help="how the card lies in the image (default: %(default)s)")
     parser.add_argument("-o", "--output", default="text", choices=("text", "punches", "json"),
@@ -39,6 +40,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(_json(path, card))
             continue
         print(_printable(card.text) if args.output == "text" else _grid(card))
+        if card.possible_encodings and args.output == "text":
+            print(f"punchie: {path}: read as {card.encoding}, but could be "
+                  f"{' or '.join(card.possible_encodings)}", file=sys.stderr)
         if card.aperture_columns:
             first, last = card.aperture_columns[0] + 1, card.aperture_columns[-1] + 1
             print(f"punchie: {path}: aperture card: film covers card columns {first} to {last}",
@@ -65,6 +69,7 @@ def _json(path: str, card: Card) -> str:
     return json.dumps({
         "image": path,
         "encoding": card.encoding,
+        "possible_encodings": list(card.possible_encodings),
         "text": card.text,
         "punches": ["".join("1" if hole else "0" for hole in row) for row in card.punches],
         "confidence": [round(float(value), 3) for value in card.confidence],

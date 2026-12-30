@@ -146,17 +146,18 @@ def test_real_card_is_read(path, record_property, capsys, save_tile):
     encoding = encoding_of(path, SAMPLES)
     name, orientation = path.relative_to(SAMPLES).as_posix(), orientation_of(path)
     try:
-        card = punchie.read(path, encoding=encoding, orientation=orientation)
+        card = punchie.read(path, orientation=orientation)
     except punchie.PunchieError as error:
         if save_tile:
             save_tile(name, draw_tile(path, orientation, name, f"NOT READ: {error}", False))
         raise
     uncertain = set(card.uncertain_columns)
+    decoded = card.decode(encoding)
     transcription = transcription_of(path, SAMPLES)
     if not transcription.exists():
         with capsys.disabled():
             print(f"\n\n{path.relative_to(SAMPLES)} ({encoding}): no transcription to compare")
-            print(f"decoded  |{printable(card.text)}|")
+            print(f"decoded  |{printable(decoded)}|")
         if save_tile:
             save_tile(name, draw_tile(path, orientation, name, "no transcription", True, card=card))
         pytest.skip(f"{transcription.name} is missing")
@@ -176,6 +177,12 @@ def test_real_card_is_read(path, record_property, capsys, save_tile):
     with capsys.disabled():  # show the comparison even when the test passes
         print(f"\n\n{path.relative_to(SAMPLES)} ({encoding}): {80 - len(wrong)}/80 columns correct, "
               f"{len(uncertain)} uncertain, {len(silent)} wrong without warning")
-        print(comparison(text, card.text, wrong, uncertain, card.aperture_columns))
+        print(comparison(text, decoded, wrong, uncertain, card.aperture_columns))
         print("          ! wrong   x wrong but flagged   ? correct but flagged   # film")
     assert not wrong, f"wrong card columns: {sorted(column + 1 for column in wrong)}"
+
+    def certain(name):
+        return [c for i, c in enumerate(card.decode(name)) if i not in uncertain]
+
+    names = (card.encoding, *card.possible_encodings)
+    assert certain(encoding) in [certain(name) for name in names], f"detected as {names}"

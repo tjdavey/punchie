@@ -6,7 +6,9 @@ Read IBM 80-column punched cards from scans and photos.
 import punchie
 
 card = punchie.read("card.jpg")
-card.text                       # 80 characters, IBM 029 by default
+card.text                       # 80 characters
+card.encoding                   # the detected encoding, such as "ibm029"
+card.possible_encodings         # others that fit too but give different text, or ()
 card.punches                    # (12, 80) bool array, row 12 first
 card.confidence                 # 80 values from 0 to 1
 card.uncertain_columns          # column indexes to check by eye, from 0
@@ -25,6 +27,17 @@ punchie *.jpg --output json
 Text and grids go to standard output. Warnings go to standard error and number
 the columns from 1, as printed on the card. JSON numbers them from 0, like the
 API. The exit status is 1 if any image could not be read.
+
+## Encodings
+
+Letters and digits are punched the same way in every encoding, but symbols are
+not: one pattern is `%` on an IBM 029 keypunch and `(` on a 026. By default,
+Punchie picks the encoding in which the symbols make most sense, and prefers
+the commoner one, usually `ibm029`, if there is little to choose between them.
+Any others that fit about as well are listed in `possible_encodings`, and the
+command line prints a warning. If you know the encoding, pass `encoding` (or
+`--encoding`), as a few symbols are often not enough to tell. The choices are in
+`punchie.encodings.available()`.
 
 ## Aperture cards
 

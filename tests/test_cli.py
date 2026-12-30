@@ -36,6 +36,7 @@ def test_json_has_the_whole_result(card_path, capsys):
     result = json.loads(capsys.readouterr().out)
     assert result["image"] == card_path
     assert result["encoding"] == "ibm026"
+    assert result["possible_encodings"] == []
     assert result["text"] == "HELLO".ljust(80)
     assert result["punches"][0] == "11".ljust(80, "0")
     assert len(result["confidence"]) == 80
@@ -74,3 +75,16 @@ def test_module_can_be_run(card_path):
     result = subprocess.run([sys.executable, "-m", "punchie", card_path],
                             capture_output=True, text=True, check=True)
     assert result.stdout.startswith("HELLO")
+
+
+def test_doubt_about_the_encoding_is_reported(tmp_path, capsys):
+    path = str(tmp_path / "card.png")
+    cv2.imwrite(path, place(*draw(punch("SMITH + SONS", "ibm026"))))
+    assert main([path]) == 0
+    output = capsys.readouterr()
+    assert output.out.rstrip() == "SMITH & SONS"
+    assert "read as ibm029, but could be ibm026" in output.err
+    assert main([path, "--encoding", "ibm026"]) == 0
+    output = capsys.readouterr()
+    assert output.out.rstrip() == "SMITH + SONS"
+    assert output.err == ""
